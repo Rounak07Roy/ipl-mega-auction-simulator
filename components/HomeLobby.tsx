@@ -165,6 +165,19 @@ export function HomeLobby() {
 
   return (
     <div className="min-h-screen flex flex-col">
+      {/* Broadcast Top Ticker Strip */}
+      <div className="bg-gradient-to-r from-amber-500/15 via-blue-600/15 to-emerald-500/15 border-b border-white/10 py-1.5 px-4 text-center text-[11px] font-bold tracking-wider text-slate-200">
+        <span className="inline-flex flex-wrap items-center justify-center gap-x-3 gap-y-1">
+          <span className="text-amber-300">● TATA IPL 2027 POOL ({poolCount} VERIFIED STARS)</span>
+          <span className="text-slate-600">•</span>
+          <span>OFFICIAL RTM CARDS</span>
+          <span className="text-slate-600">•</span>
+          <span>IMPACT PLAYER ENGINE</span>
+          <span className="text-slate-600">•</span>
+          <span className="text-emerald-300">MIN 18 / MAX 25 SQUADS</span>
+        </span>
+      </div>
+
       {/* Top Broadcast Bar */}
       <header className="border-b border-white/10 bg-slate-950/70 backdrop-blur-xl sticky top-0 z-30">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
@@ -221,7 +234,7 @@ export function HomeLobby() {
         )}
 
         {/* Hero Banner + Solo Quick Launch */}
-        <section className="glass-panel-gold rounded-2xl p-6 sm:p-8 mb-8 relative overflow-hidden">
+        <section className="glass-panel-gold marquee-shimmer rounded-2xl p-6 sm:p-8 mb-8 relative overflow-hidden">
           <div className="absolute -right-24 -top-24 h-64 w-64 rounded-full bg-amber-500/15 blur-3xl pointer-events-none" />
           <div className="grid lg:grid-cols-12 gap-6 items-center relative">
             <div className="lg:col-span-8">
@@ -317,13 +330,26 @@ export function HomeLobby() {
 
             {/* Select Franchise Grid */}
             <div className="mb-6">
-              <div className="flex items-center justify-between mb-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
                 <label className="text-xs font-semibold uppercase tracking-wider text-slate-400">
                   Choose Your IPL Franchise
                 </label>
-                <span className="text-xs text-amber-300 font-semibold">
-                  Selected: {IPL_TEAMS_LIST.find((t) => t.id === selectedTeam)?.name}
-                </span>
+                {(() => {
+                  const sel = IPL_TEAMS_LIST.find((t) => t.id === selectedTeam);
+                  if (!sel) return null;
+                  return (
+                    <span className="inline-flex items-center gap-2 text-xs text-amber-300 font-semibold">
+                      <span>{sel.name}</span>
+                      <span className="text-slate-500">•</span>
+                      <span className="text-slate-300 italic">&ldquo;{sel.tagline}&rdquo;</span>
+                      {sel.titles > 0 && (
+                        <span className="rounded-full bg-amber-400/20 border border-amber-400/40 px-2 py-0.5 text-[10px] font-extrabold text-amber-200">
+                          🏆 {sel.titles}×
+                        </span>
+                      )}
+                    </span>
+                  );
+                })()}
               </div>
               <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
                 {IPL_TEAMS_LIST.map((team) => {
@@ -333,13 +359,21 @@ export function HomeLobby() {
                       key={team.id}
                       type="button"
                       onClick={() => setSelectedTeam(team.id)}
-                      className={`group flex flex-col items-center gap-1.5 rounded-xl p-3 border transition text-center cursor-pointer ${
+                      style={
                         active
-                          ? "bg-white/12 border-amber-400 shadow-[0_0_20px_rgba(245,185,66,0.22)]"
+                          ? {
+                              background: `radial-gradient(circle at 50% 25%, ${team.primaryColor}38, rgba(15,23,42,0.92) 78%)`,
+                              borderColor: team.accentColor,
+                            }
+                          : undefined
+                      }
+                      className={`group flex flex-col items-center gap-1.5 rounded-xl p-3 border transition-all duration-200 hover:-translate-y-0.5 text-center cursor-pointer ${
+                        active
+                          ? "shadow-[0_0_24px_rgba(245,185,66,0.28)] scale-[1.02]"
                           : "bg-slate-950/55 border-white/10 hover:bg-white/8 hover:border-white/25"
                       }`}
                     >
-                      <TeamBadge teamId={team.id} size={42} />
+                      <TeamBadge teamId={team.id} size={44} className="transition-transform group-hover:scale-105" />
                       <span className="text-xs font-extrabold text-white tracking-wide">
                         {team.shortName}
                       </span>

@@ -128,19 +128,31 @@ export function PreAuctionLobby({
         </div>
       </div>
 
-      {/* Auto-fill AI Notice */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-sky-500/10 border border-sky-400/25 px-4 py-3 text-xs sm:text-sm">
-        <div className="flex items-center gap-2.5 text-sky-200">
-          <Bot className="h-5 w-5 text-sky-400 shrink-0" />
-          <span>
-            <strong>{humanCount}</strong> Human Franchise{humanCount === 1 ? "" : "s"} claimed •{" "}
-            <strong>{aiAutoFillCount}</strong> unclaimed franchise{aiAutoFillCount === 1 ? "" : "s"} will
-            automatically be piloted by <strong>Smart AI Directors</strong> the moment the auction begins.
+      {/* Auto-fill AI Notice + Lobby Readiness Bar */}
+      <div className="rounded-xl bg-sky-500/10 border border-sky-400/25 p-4 space-y-2.5 text-xs sm:text-sm">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 text-sky-200">
+            <Bot className="h-5 w-5 text-sky-400 shrink-0" />
+            <span>
+              <strong>{humanCount}</strong> Human Franchise{humanCount === 1 ? "" : "s"} claimed •{" "}
+              <strong>{aiAutoFillCount}</strong> unclaimed franchise{aiAutoFillCount === 1 ? "" : "s"} will
+              automatically be piloted by <strong>Smart AI Directors</strong> on launch.
+            </span>
+          </div>
+          <span className="text-xs text-slate-400">
+            Signed in as <strong className="text-white">{playerName}</strong>
           </span>
         </div>
-        <span className="text-xs text-slate-400">
-          Signed in as <strong className="text-white">{playerName}</strong>
-        </span>
+        <div className="h-2 w-full rounded-full bg-slate-900 overflow-hidden flex border border-white/10">
+          <div
+            className="h-full bg-gradient-to-r from-emerald-500 to-teal-300 transition-all duration-300"
+            style={{ width: `${(humanCount / 10) * 100}%` }}
+          />
+          <div
+            className="h-full bg-sky-500/40 transition-all duration-300"
+            style={{ width: `${(aiAutoFillCount / 10) * 100}%` }}
+          />
+        </div>
       </div>
 
       {/* 10 Official Franchises Selection Grid */}

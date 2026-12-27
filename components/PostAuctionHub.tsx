@@ -400,6 +400,49 @@ export function PostAuctionHub({
                   </div>
                 </div>
 
+                {/* Live XI Balance Telemetry Strip */}
+                {(() => {
+                  const wkCnt = xiPlayers.filter((p) => p.role === "Wicketkeeper").length;
+                  const batCnt = xiPlayers.filter((p) => p.role === "Batter").length;
+                  const arCnt = xiPlayers.filter((p) => p.role === "All-Rounder").length;
+                  const paceCnt = xiPlayers.filter((p) => p.role === "Fast Bowler").length;
+                  const spinCnt = xiPlayers.filter((p) => p.role === "Spinner").length;
+                  const bowlOpts = paceCnt + spinCnt + xiPlayers.filter((p) => p.role === "All-Rounder" && p.bowlingStyle !== "None").length;
+
+                  return (
+                    <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 mb-4">
+                      {[
+                        { label: "WK", val: wkCnt, ok: wkCnt >= 1 },
+                        { label: "Batters", val: batCnt, ok: batCnt >= 3 },
+                        { label: "All-Rnd", val: arCnt, ok: arCnt >= 1 },
+                        { label: "Pace", val: paceCnt, ok: paceCnt >= 2 },
+                        { label: "Spin", val: spinCnt, ok: spinCnt >= 1 },
+                        { label: "Bowl Opts", val: bowlOpts, ok: bowlOpts >= 5 },
+                      ].map((m) => (
+                        <div
+                          key={m.label}
+                          className={`rounded-xl px-2.5 py-1.5 text-center border ${
+                            m.ok
+                              ? "bg-emerald-500/10 border-emerald-400/30"
+                              : "bg-amber-500/10 border-amber-400/35"
+                          }`}
+                        >
+                          <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                            {m.label}
+                          </div>
+                          <div
+                            className={`font-mono text-sm font-extrabold ${
+                              m.ok ? "text-emerald-300" : "text-amber-300"
+                            }`}
+                          >
+                            {m.val}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })()}
+
                 <div className="space-y-1.5">
                   {xiPlayers.map((p, idx) => {
                     const isCap = draftXI.captainId === p.id;
@@ -661,6 +704,29 @@ export function PostAuctionHub({
                 <p className="mt-2 text-xs text-rose-400">
                   Select two different franchises to simulate a match.
                 </p>
+              )}
+
+              {/* Broadcast Face-Off Preview Strip */}
+              {matchTeamA !== matchTeamB && (
+                <div className="mt-5 pt-4 border-t border-white/10 flex flex-wrap items-center justify-between gap-4">
+                  <div className="flex items-center gap-3">
+                    <TeamBadge teamId={matchTeamA} size={40} />
+                    <span className="text-sm font-extrabold text-white">
+                      {IPL_TEAMS[matchTeamA].shortName}
+                    </span>
+                    <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[10px] font-extrabold uppercase text-amber-300">
+                      VS
+                    </span>
+                    <span className="text-sm font-extrabold text-white">
+                      {IPL_TEAMS[matchTeamB].shortName}
+                    </span>
+                    <TeamBadge teamId={matchTeamB} size={40} />
+                  </div>
+                  <div className="text-xs text-slate-400">
+                    <strong className="text-sky-300">{IPL_TEAMS[matchTeamA].homeVenue}</strong> •{" "}
+                    {PITCH_CONDITIONS[pitchCondition].description}
+                  </div>
+                </div>
               )}
             </div>
 

@@ -1,19 +1,26 @@
 @import "tailwindcss";
 
 :root {
-  --bg-obsidian: #050814;
+  --bg-obsidian: #040712;
   --bg-navy: #0a1024;
   --gold-accent: #f5b942;
   --electric-blue: #2563eb;
   --emerald-bid: #10b981;
 }
 
+html {
+  scroll-behavior: smooth;
+}
+
 body {
   background-color: var(--bg-obsidian);
   background-image:
-    radial-gradient(ellipse 80% 50% at 50% -15%, rgba(37, 99, 235, 0.22), transparent 65%),
-    radial-gradient(ellipse 60% 40% at 90% 10%, rgba(245, 185, 66, 0.12), transparent 60%),
-    radial-gradient(ellipse 50% 45% at 10% 90%, rgba(16, 185, 129, 0.08), transparent 60%);
+    radial-gradient(ellipse 85% 48% at 50% -12%, rgba(37, 99, 235, 0.26), transparent 64%),
+    radial-gradient(ellipse 55% 38% at 88% 8%, rgba(245, 185, 66, 0.14), transparent 58%),
+    radial-gradient(ellipse 50% 42% at 12% 88%, rgba(16, 185, 129, 0.1), transparent 60%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.015) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.015) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 100% 100%, 48px 48px, 48px 48px;
   background-attachment: fixed;
   color: #f1f5f9;
   min-height: 100vh;
@@ -21,18 +28,93 @@ body {
 
 /* Broadcast Glassmorphism */
 .glass-panel {
-  background: linear-gradient(180deg, rgba(15, 23, 48, 0.78) 0%, rgba(9, 14, 30, 0.88) 100%);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  border: 1px solid rgba(148, 163, 184, 0.14);
-  box-shadow: 0 12px 40px -12px rgba(0, 0, 0, 0.65);
+  background: linear-gradient(180deg, rgba(16, 25, 52, 0.78) 0%, rgba(8, 13, 28, 0.9) 100%);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(148, 163, 184, 0.15);
+  box-shadow:
+    0 14px 44px -14px rgba(0, 0, 0, 0.72),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 
 .glass-panel-gold {
-  background: linear-gradient(180deg, rgba(28, 24, 14, 0.82) 0%, rgba(12, 15, 30, 0.92) 100%);
-  backdrop-filter: blur(16px);
-  border: 1px solid rgba(245, 185, 66, 0.34);
-  box-shadow: 0 0 36px -10px rgba(245, 185, 66, 0.25);
+  background: linear-gradient(145deg, rgba(36, 28, 14, 0.84) 0%, rgba(11, 16, 34, 0.94) 65%);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(245, 185, 66, 0.36);
+  box-shadow:
+    0 0 42px -12px rgba(245, 185, 66, 0.28),
+    inset 0 1px 0 rgba(253, 224, 71, 0.18);
+}
+
+/* Subtle Marquee Shimmer */
+@keyframes shimmerSweep {
+  0% {
+    transform: translateX(-120%) skewX(-20deg);
+  }
+  100% {
+    transform: translateX(260%) skewX(-20deg);
+  }
+}
+
+.marquee-shimmer {
+  position: relative;
+  overflow: hidden;
+}
+
+.marquee-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 40%;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(253, 224, 71, 0.08),
+    transparent
+  );
+  animation: shimmerSweep 4.8s ease-in-out infinite;
+  pointer-events: none;
+}
+
+/* Lot Entrance Transition */
+@keyframes lotEnter {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-lot-enter {
+  animation: lotEnter 0.38s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+/* Floating Emoji Reactions */
+@keyframes floatUpFade {
+  0% {
+    opacity: 0;
+    transform: translateY(16px) scale(0.8);
+  }
+  18% {
+    opacity: 1;
+    transform: translateY(0) scale(1.06);
+  }
+  80% {
+    opacity: 1;
+    transform: translateY(-28px) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-48px) scale(0.92);
+  }
+}
+
+.animate-float-up {
+  animation: floatUpFade 2.9s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 /* Gavel Slam Animation */
@@ -74,14 +156,14 @@ body {
     box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.55);
   }
   50% {
-    box-shadow: 0 0 28px 6px rgba(239, 68, 68, 0.35);
+    box-shadow: 0 0 28px 6px rgba(239, 68, 68, 0.38);
   }
 }
 
 @keyframes bidFlash {
   0% {
-    transform: scale(1.04);
-    box-shadow: 0 0 24px rgba(16, 185, 129, 0.45);
+    transform: scale(1.025);
+    box-shadow: 0 0 28px rgba(16, 185, 129, 0.42);
   }
   100% {
     transform: scale(1);
@@ -98,11 +180,38 @@ body {
 }
 
 .animate-urgent {
-  animation: urgentPulse 0.75s ease-in-out infinite;
+  animation: urgentPulse 0.72s ease-in-out infinite;
 }
 
 .animate-bid-flash {
-  animation: bidFlash 0.45s ease-out;
+  animation: bidFlash 0.42s ease-out;
+}
+
+/* Custom Glowing Range Sliders */
+input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  border-radius: 9999px;
+  background: rgba(51, 65, 85, 0.85);
+  outline: none;
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: linear-gradient(135deg, #fde047, #f59e0b);
+  border: 2px solid #0f172a;
+  box-shadow: 0 0 12px rgba(245, 185, 66, 0.65);
+  cursor: pointer;
+  transition: transform 0.15s ease;
+}
+
+input[type="range"]::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
 }
 
 /* Sleek dark scrollbars */
@@ -112,7 +221,7 @@ body {
 }
 
 ::-webkit-scrollbar-track {
-  background: rgba(15, 23, 42, 0.4);
+  background: rgba(15, 23, 42, 0.35);
 }
 
 ::-webkit-scrollbar-thumb {
@@ -121,5 +230,5 @@ body {
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 163, 184, 0.48);
+  background: rgba(148, 163, 184, 0.52);
 }
