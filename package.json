@@ -3,9 +3,9 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
-    "dev": "tsx watch --ignore ./data/players-cache.json --ignore ./data/rooms-store.json server.ts",
+    "dev": "next dev",
     "build": "next build",
-    "start": "cross-env NODE_ENV=production tsx server.ts",
+    "start": "next start",
     "lint": "next lint",
     "typecheck": "tsc --noEmit"
   },

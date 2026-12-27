@@ -18,7 +18,7 @@ import {
 import { IPL_TEAMS_LIST } from "@/lib/teams";
 import { RoomSettings, RoomState, TeamId } from "@/lib/types";
 import { formatINR } from "@/lib/auction-utils";
-import { getSocket } from "@/lib/socket-client";
+import { getClientId } from "@/lib/client-id";
 import { TeamBadge } from "./TeamBadge";
 
 export function HomeLobby() {
@@ -72,11 +72,11 @@ export function HomeLobby() {
     return clean;
   };
 
-  const handleCreateRoom = () => {
+  const handleCreateRoom = async () => {
     setErrorMsg(null);
     setLoadingAction("create");
     const cleanName = persistName(playerName);
-    const socket = getSocket();
+    const hostClientId = getClientId();
 
     const settings: Partial<RoomSettings> = {
       roomName,
@@ -88,50 +88,76 @@ export function HomeLobby() {
       maxOverseas,
     };
 
-    socket.emit(
-      "room:create",
-      { hostName: cleanName, hostTeamId: selectedTeam, settings },
-      (res: { ok: boolean; state?: RoomState; error?: string }) => {
+    try {
+      const res = await fetch("/api/rooms", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          hostClientId,
+          hostName: cleanName,
+          hostTeamId: selectedTeam,
+          settings,
+          soloMode: false,
+        }),
+      });
+      const data = (await res.json()) as {
+        ok: boolean;
+        state?: RoomState;
+        error?: string;
+      };
+      if (!data.ok || !data.state) {
+        setErrorMsg(data.error || "Could not create room.");
         setLoadingAction(null);
-        if (!res?.ok || !res.state) {
-          setErrorMsg(res?.error || "Could not create room.");
-          return;
-        }
-        router.push(`/room/${res.state.code}`);
+        return;
       }
-    );
+      router.push(`/room/${data.state.code}`);
+    } catch {
+      setErrorMsg("Network error while creating room. Please try again.");
+      setLoadingAction(null);
+    }
   };
 
-  const handleSoloDemo = () => {
+  const handleSoloDemo = async () => {
     setErrorMsg(null);
     setLoadingAction("solo");
     const cleanName = persistName(playerName || "Solo Manager");
-    const socket = getSocket();
+    const hostClientId = getClientId();
 
-    socket.emit(
-      "room:createSolo",
-      {
-        hostName: cleanName,
-        hostTeamId: selectedTeam,
-        settings: {
-          roomName: `${selectedTeam} Solo Mega Auction`,
-          bidTimerSeconds: Math.min(bidTimerSeconds, 10),
-          snipeProtection,
-          purseLakhs,
-          rtmCardsPerTeam,
-          squadMode: "standard",
-          maxOverseas,
-        },
-      },
-      (res: { ok: boolean; state?: RoomState; error?: string }) => {
+    try {
+      const res = await fetch("/api/rooms", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          hostClientId,
+          hostName: cleanName,
+          hostTeamId: selectedTeam,
+          soloMode: true,
+          settings: {
+            roomName: `${selectedTeam} Solo Mega Auction`,
+            bidTimerSeconds: Math.min(bidTimerSeconds, 10),
+            snipeProtection,
+            purseLakhs,
+            rtmCardsPerTeam,
+            squadMode: "standard",
+            maxOverseas,
+          },
+        }),
+      });
+      const data = (await res.json()) as {
+        ok: boolean;
+        state?: RoomState;
+        error?: string;
+      };
+      if (!data.ok || !data.state) {
+        setErrorMsg(data.error || "Could not launch Solo Demo.");
         setLoadingAction(null);
-        if (!res?.ok || !res.state) {
-          setErrorMsg(res?.error || "Could not launch Solo Demo.");
-          return;
-        }
-        router.push(`/room/${res.state.code}`);
+        return;
       }
-    );
+      router.push(`/room/${data.state.code}`);
+    } catch {
+      setErrorMsg("Network error while launching Solo Demo. Please try again.");
+      setLoadingAction(null);
+    }
   };
 
   const handleJoinRoom = (e: React.FormEvent) => {

@@ -1,10 +1,10 @@
 "use client";
 
-import React, { useEffect, useState, use } from "react";
+import React, { useCallback, useEffect, useRef, useState, use } from "react";
 import Link from "next/link";
 import { ArrowLeft, Gavel, Loader2, Users } from "lucide-react";
 import { PlayingXIConfig, ReactionEvent, RoomState, TeamId } from "@/lib/types";
-import { getSocket } from "@/lib/socket-client";
+import { getClientId } from "@/lib/client-id";
 import { PreAuctionLobby } from "@/components/PreAuctionLobby";
 import { AuctionWarRoom } from "@/components/AuctionWarRoom";
 import { PostAuctionHub } from "@/components/PostAuctionHub";
@@ -18,7 +18,7 @@ export default function RoomPage({
   const code = rawCode.toUpperCase();
 
   const [room, setRoom] = useState<RoomState | null>(null);
-  const [mySocketId, setMySocketId] = useState<string>("");
+  const [clientId, setClientId] = useState<string>("");
   const [playerName, setPlayerName] = useState<string>("");
   const [needsNamePrompt, setNeedsNamePrompt] = useState<boolean>(false);
   const [nameInput, setNameInput] = useState<string>("");
@@ -26,12 +26,16 @@ export default function RoomPage({
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [reactions, setReactions] = useState<ReactionEvent[]>([]);
 
-  const showToast = (msg: string) => {
+  const lastPollAtRef = useRef<number>(Date.now());
+  const inFlightRef = useRef<boolean>(false);
+
+  const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
     setTimeout(() => setToastMsg(null), 3200);
-  };
+  }, []);
 
   useEffect(() => {
+    setClientId(getClientId());
     const saved = localStorage.getItem("ipl_manager_name");
     if (saved && saved.trim()) {
       setPlayerName(saved.trim());
@@ -40,58 +44,126 @@ export default function RoomPage({
     }
   }, []);
 
-  useEffect(() => {
-    if (!playerName || needsNamePrompt) return;
-
-    const socket = getSocket();
-
-    const doJoin = () => {
-      setMySocketId(socket.id || "");
-      socket.emit(
-        "room:join",
-        { code, playerName },
-        (res: { ok: boolean; state?: RoomState; error?: string }) => {
-          if (!res?.ok || !res.state) {
-            setErrorMsg(res?.error || `Room ${code} does not exist.`);
-            return;
-          }
+  const sendAction = useCallback(
+    async (action: string, extra: Record<string, unknown> = {}) => {
+      if (!clientId) return;
+      try {
+        const res = await fetch(`/api/rooms/${code}/action`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action,
+            clientId,
+            playerName,
+            ...extra,
+          }),
+        });
+        const data = (await res.json()) as {
+          ok: boolean;
+          state?: RoomState;
+          reactions?: ReactionEvent[];
+          error?: string;
+        };
+        if (data.state) {
+          lastPollAtRef.current = Date.now();
+          setRoom(data.state);
           setErrorMsg(null);
-          setRoom(res.state);
         }
-      );
-    };
-
-    const handleState = (nextState: RoomState) => {
-      if (nextState.code === code) {
-        setRoom(nextState);
+        if (Array.isArray(data.reactions)) {
+          setReactions(data.reactions);
+        }
+        if (!data.ok && data.error) {
+          if (action === "join" && !data.state) {
+            setErrorMsg(data.error);
+          } else {
+            showToast(data.error);
+          }
+        }
+      } catch {
+        if (action === "join") {
+          setErrorMsg("Unable to connect to auction room.");
+        } else {
+          showToast("Network glitch — retrying...");
+        }
       }
-    };
+    },
+    [code, clientId, playerName, showToast]
+  );
 
-    const handleReaction = (rx: ReactionEvent) => {
-      setReactions((prev) => [...prev.slice(-6), rx]);
-      setTimeout(() => {
-        setReactions((prev) => prev.filter((item) => item.id !== rx.id));
-      }, 3200);
-    };
+  // Initial join once name & clientId are ready
+  useEffect(() => {
+    if (!clientId || !playerName || needsNamePrompt) return;
+    sendAction("join");
+  }, [clientId, playerName, needsNamePrompt, sendAction]);
 
-    socket.on("room:state", handleState);
-    socket.on("room:reaction", handleReaction);
-    socket.on("connect", doJoin);
+  // Live serverless polling (fast during live auction, relaxed in lobby/post-auction)
+  useEffect(() => {
+    if (!clientId || !playerName || needsNamePrompt || errorMsg) return;
 
-    if (socket.connected) {
-      doJoin();
-    }
+    const intervalMs =
+      room?.phase === "live"
+        ? 550
+        : room?.phase === "completed"
+          ? 3000
+          : 1400;
 
-    return () => {
-      socket.off("room:state", handleState);
-      socket.off("room:reaction", handleReaction);
-      socket.off("connect", doJoin);
-    };
-  }, [code, playerName, needsNamePrompt]);
+    const id = setInterval(async () => {
+      if (inFlightRef.current) return;
+      inFlightRef.current = true;
+      try {
+        const res = await fetch(`/api/rooms/${code}`, { cache: "no-store" });
+        const data = (await res.json()) as {
+          ok: boolean;
+          state?: RoomState;
+          reactions?: ReactionEvent[];
+          error?: string;
+        };
+        if (data.ok && data.state) {
+          lastPollAtRef.current = Date.now();
+          setRoom(data.state);
+          if (Array.isArray(data.reactions)) {
+            setReactions(data.reactions);
+          }
+        } else if (res.status === 404 && !room) {
+          setErrorMsg(data.error || `Room ${code} not found.`);
+        }
+      } catch {
+        // Ignore transient poll errors
+      } finally {
+        inFlightRef.current = false;
+      }
+    }, intervalMs);
+
+    return () => clearInterval(id);
+  }, [code, clientId, playerName, needsNamePrompt, errorMsg, room?.phase, room]);
+
+  // Silky-smooth 100ms local countdown interpolation between server polls
+  useEffect(() => {
+    if (!room || room.phase !== "live" || room.lastGavel) return;
+    const tick = setInterval(() => {
+      setRoom((prev) => {
+        if (!prev || prev.phase !== "live" || prev.lastGavel) return prev;
+        if (prev.rtmState) {
+          return {
+            ...prev,
+            rtmState: {
+              ...prev.rtmState,
+              timerRemainingMs: Math.max(0, prev.rtmState.timerRemainingMs - 100),
+            },
+          };
+        }
+        return {
+          ...prev,
+          timerRemainingMs: Math.max(0, prev.timerRemainingMs - 100),
+        };
+      });
+    }, 100);
+    return () => clearInterval(tick);
+  }, [room?.phase, room?.lastGavel, room?.rtmState?.stage]);
 
   const myTeamId: TeamId | null = room
     ? (Object.values(room.teams).find(
-        (t) => t.controllerType === "human" && t.socketId === mySocketId
+        (t) => t.controllerType === "human" && t.socketId === clientId
       )?.teamId ?? null)
     : null;
 
@@ -103,99 +175,6 @@ export default function RoomPage({
     setNeedsNamePrompt(false);
   };
 
-  const handleClaimTeam = (teamId: TeamId) => {
-    const socket = getSocket();
-    socket.emit(
-      "room:claimTeam",
-      { code, teamId, playerName },
-      (res: { ok: boolean; error?: string }) => {
-        if (!res?.ok && res?.error) showToast(res.error);
-      }
-    );
-  };
-
-  const handleStartAuction = () => {
-    const socket = getSocket();
-    socket.emit("auction:start", { code }, (res: { ok: boolean; error?: string }) => {
-      if (!res?.ok && res?.error) showToast(res.error);
-    });
-  };
-
-  const handleBid = (teamId: TeamId) => {
-    const socket = getSocket();
-    socket.emit(
-      "auction:bid",
-      { code, teamId },
-      (res: { ok: boolean; error?: string }) => {
-        if (!res?.ok && res?.error) showToast(res.error);
-      }
-    );
-  };
-
-  const handleRespondRTM = (accept: boolean) => {
-    getSocket().emit(
-      "auction:rtmRespond",
-      { code, accept },
-      (res: { ok: boolean; error?: string }) => {
-        if (!res?.ok && res?.error) showToast(res.error);
-      }
-    );
-  };
-
-  const handleSubmitRTMCounterRaise = (amountLakhs: number | null) => {
-    getSocket().emit(
-      "auction:rtmCounterRaise",
-      { code, amountLakhs },
-      (res: { ok: boolean; error?: string }) => {
-        if (!res?.ok && res?.error) showToast(res.error);
-      }
-    );
-  };
-
-  const handleSendChat = (text: string) => {
-    getSocket().emit("room:chat", { code, senderName: playerName, text });
-  };
-
-  const handleSendReaction = (emoji: string) => {
-    getSocket().emit("room:reaction", {
-      code,
-      emoji,
-      senderName: playerName,
-      teamId: myTeamId,
-    });
-  };
-
-  const handleTogglePause = () => {
-    getSocket().emit("auction:togglePause", { code });
-  };
-
-  const handleSkipPlayer = () => {
-    getSocket().emit("auction:skip", { code });
-  };
-
-  const handleReplaceWithAI = (teamId: TeamId) => {
-    getSocket().emit("auction:replaceWithAI", { code, teamId });
-  };
-
-  const handleFastFinish = () => {
-    getSocket().emit("auction:fastFinish", { code });
-  };
-
-  const handleUnlockPostAuction = () => {
-    getSocket().emit("auction:unlockPost", { code });
-  };
-
-  const handleSaveXI = (config: PlayingXIConfig) => {
-    getSocket().emit(
-      "post:saveXI",
-      { code, config },
-      (res: { ok: boolean; error?: string }) => {
-        if (!res?.ok && res?.error) showToast(res.error);
-      }
-    );
-  };
-
-  // Friend clicked invite link for first time -> quick manager name prompt
   if (needsNamePrompt) {
     return (
       <div className="min-h-screen flex items-center justify-center px-4">
@@ -229,7 +208,6 @@ export default function RoomPage({
     );
   }
 
-  // Room not found error
   if (errorMsg) {
     return (
       <div className="min-h-screen flex items-center justify-center px-4">
@@ -248,12 +226,11 @@ export default function RoomPage({
     );
   }
 
-  // Loading state
   if (!room) {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center gap-3 text-slate-300">
         <Loader2 className="h-8 w-8 animate-spin text-amber-400" />
-        <p className="text-sm font-medium">Connecting to Auction Room {code}...</p>
+        <p className="text-sm font-medium">Entering Auction Room {code}...</p>
       </div>
     );
   }
@@ -269,42 +246,48 @@ export default function RoomPage({
       {room.phase === "lobby" && (
         <PreAuctionLobby
           room={room}
-          mySocketId={mySocketId}
+          mySocketId={clientId}
           myTeamId={myTeamId}
           playerName={playerName}
-          onClaimTeam={handleClaimTeam}
-          onStartAuction={handleStartAuction}
-          onSendChat={handleSendChat}
-          onSendReaction={handleSendReaction}
+          onClaimTeam={(teamId) => sendAction("claimTeam", { teamId })}
+          onStartAuction={() => sendAction("start")}
+          onSendChat={(text) => sendAction("chat", { text })}
+          onSendReaction={(emoji) =>
+            sendAction("reaction", { emoji, teamId: myTeamId })
+          }
         />
       )}
 
       {(room.phase === "live" || room.phase === "paused") && (
         <AuctionWarRoom
           room={room}
-          mySocketId={mySocketId}
+          mySocketId={clientId}
           myTeamId={myTeamId}
           reactions={reactions}
-          onBid={handleBid}
-          onRespondRTM={handleRespondRTM}
-          onSubmitRTMCounterRaise={handleSubmitRTMCounterRaise}
-          onSendChat={handleSendChat}
-          onSendReaction={handleSendReaction}
-          onTogglePause={handleTogglePause}
-          onSkipPlayer={handleSkipPlayer}
-          onReplaceWithAI={handleReplaceWithAI}
-          onFastFinish={handleFastFinish}
-          onUnlockPostAuction={handleUnlockPostAuction}
-          onClaimAITeam={handleClaimTeam}
+          onBid={(teamId) => sendAction("bid", { teamId })}
+          onRespondRTM={(accept) => sendAction("rtmRespond", { accept })}
+          onSubmitRTMCounterRaise={(amountLakhs) =>
+            sendAction("rtmCounterRaise", { amountLakhs })
+          }
+          onSendChat={(text) => sendAction("chat", { text })}
+          onSendReaction={(emoji) =>
+            sendAction("reaction", { emoji, teamId: myTeamId })
+          }
+          onTogglePause={() => sendAction("togglePause")}
+          onSkipPlayer={() => sendAction("skip")}
+          onReplaceWithAI={(teamId) => sendAction("replaceWithAI", { teamId })}
+          onFastFinish={() => sendAction("fastFinish")}
+          onUnlockPostAuction={() => sendAction("unlockPost")}
+          onClaimAITeam={(teamId) => sendAction("claimTeam", { teamId })}
         />
       )}
 
       {room.phase === "completed" && (
         <PostAuctionHub
           room={room}
-          mySocketId={mySocketId}
+          mySocketId={clientId}
           myTeamId={myTeamId}
-          onSaveXI={handleSaveXI}
+          onSaveXI={(config: PlayingXIConfig) => sendAction("saveXI", { config })}
         />
       )}
     </>

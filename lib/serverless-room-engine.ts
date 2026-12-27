@@ -1,0 +1,1336 @@
+import {
+  BidLogEntry,
+  BoughtPlayer,
+  ChatMessage,
+  GavelEvent,
+  Player,
+  PlayingXIConfig,
+  ReactionEvent,
+  RoomSettings,
+  RoomState,
+  RoomTeamState,
+  RTMState,
+  TeamId,
+} from "./types";
+import { IPL_TEAMS, TEAM_IDS } from "./teams";
+import {
+  checkBidEligibility,
+  formatINR,
+  generateRoomCode,
+  getMaxAffordableBid,
+  getNextBidAmount,
+} from "./auction-utils";
+import { buildAuctionOrderPool, loadPlayersDataset } from "./player-store";
+import {
+  computeAIValuationLakhs,
+  evaluateAIRTMCounterRaise,
+  evaluateAIRTMDecision,
+  evaluateNextAIBid,
+  selectOptimalPlayingXI,
+} from "./ai-bidder";
+import {
+  getStoredRoom,
+  saveStoredRoom,
+  ServerlessRoomRecord,
+} from "./room-store";
+
+const RTM_DECISION_MS = 10000;
+const GAVEL_DURATION_MS = 2400;
+
+function makeLog(entry: Omit<BidLogEntry, "id" | "timestamp">): BidLogEntry {
+  return {
+    ...entry,
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    timestamp: Date.now(),
+  };
+}
+
+function createInitialTeams(
+  settings: RoomSettings
+): Record<TeamId, RoomTeamState> {
+  const teams = {} as Record<TeamId, RoomTeamState>;
+  for (const id of TEAM_IDS) {
+    teams[id] = {
+      teamId: id,
+      controllerType: "unclaimed",
+      managerName: "Open Slot",
+      socketId: null,
+      connected: false,
+      purseRemaining: settings.purseLakhs,
+      initialPurse: settings.purseLakhs,
+      rtmCardsRemaining: settings.rtmCardsPerTeam,
+      squad: [],
+      overseasCount: 0,
+    };
+  }
+  return teams;
+}
+
+function scheduleNextAI(record: ServerlessRoomRecord, now: number) {
+  record.nextAIBidAt = null;
+  record.nextAIBidTeamId = null;
+  if (
+    record.state.phase !== "live" ||
+    record.gavelEndsAt !== null ||
+    record.state.rtmState !== null ||
+    !record.state.currentPlayer ||
+    !record.bidDeadlineAt
+  ) {
+    return;
+  }
+
+  const remainingMs = Math.max(0, record.bidDeadlineAt - now);
+  const decision = evaluateNextAIBid(
+    record.state.teams,
+    record.state.currentPlayer,
+    record.state.currentBid,
+    record.state.highestBidder,
+    record.state.settings,
+    record.state.code,
+    remainingMs
+  );
+
+  if (!decision || !decision.shouldBid) return;
+  record.nextAIBidAt = now + decision.delayMs;
+  record.nextAIBidTeamId = decision.teamId;
+}
+
+function scheduleNextAIRTM(record: ServerlessRoomRecord, now: number) {
+  record.nextAIRTMAt = null;
+  const rtm = record.state.rtmState;
+  if (!rtm || record.state.phase !== "live") return;
+
+  const actingTeam =
+    rtm.stage === "awaiting_counter_raise"
+      ? record.state.teams[rtm.winningTeamId]
+      : record.state.teams[rtm.rtmTeamId];
+
+  if (actingTeam.controllerType !== "ai") return;
+  record.nextAIRTMAt = now + 1400 + Math.round(Math.random() * 900);
+}
+
+function completeAuctionInternal(record: ServerlessRoomRecord, reason: string) {
+  record.state.phase = "completed";
+  record.state.currentPlayer = null;
+  record.state.lastGavel = null;
+  record.state.rtmState = null;
+  record.state.canUnlockPostAuction = true;
+  record.bidDeadlineAt = null;
+  record.gavelEndsAt = null;
+  record.rtmDeadlineAt = null;
+  record.nextAIBidAt = null;
+  record.nextAIBidTeamId = null;
+  record.nextAIRTMAt = null;
+
+  for (const id of TEAM_IDS) {
+    if (!record.state.playingXIs[id]) {
+      record.state.playingXIs[id] = selectOptimalPlayingXI(
+        id,
+        record.state.teams[id].squad
+      );
+    }
+  }
+
+  record.state.bidHistory.unshift(makeLog({ type: "system", message: reason }));
+  record.state.bidHistory = record.state.bidHistory.slice(0, 120);
+}
+
+function advanceToNextPlayerInternal(record: ServerlessRoomRecord, now: number) {
+  const allFull = Object.values(record.state.teams).every(
+    (t) => t.squad.length >= record.state.settings.maxSquadSize
+  );
+  if (allFull) {
+    completeAuctionInternal(
+      record,
+      "All 10 franchises have completed their full squads!"
+    );
+    return;
+  }
+
+  record.state.currentPlayerIndex++;
+
+  if (record.state.currentPlayerIndex >= record.pool.length) {
+    const anyUnderMin = Object.values(record.state.teams).some(
+      (t) => t.squad.length < record.state.settings.minSquadSize
+    );
+    if (
+      anyUnderMin &&
+      !record.acceleratedRoundUsed &&
+      record.state.unsoldPlayers.length > 0
+    ) {
+      record.acceleratedRoundUsed = true;
+      const discounted = record.state.unsoldPlayers.map((p) => ({
+        ...p,
+        basePrice: Math.min(p.basePrice, 50),
+      }));
+      record.state.unsoldPlayers = [];
+      record.pool.push(...discounted);
+      record.state.totalPlayersInPool = record.pool.length;
+      record.state.bidHistory.unshift(
+        makeLog({
+          type: "system",
+          message: `Accelerated Unsold Round begins! ${discounted.length} players return at reduced base prices.`,
+        })
+      );
+    } else {
+      completeAuctionInternal(
+        record,
+        "Mega Auction concluded! Proceeding to Post-Auction Hub."
+      );
+      return;
+    }
+  }
+
+  const nextPlayer = record.pool[record.state.currentPlayerIndex];
+  const fullMs = record.state.settings.bidTimerSeconds * 1000;
+  record.state.currentPlayer = nextPlayer;
+  record.state.currentBid = 0;
+  record.state.highestBidder = null;
+  record.state.rtmState = null;
+  record.state.lastGavel = null;
+  record.state.timerTotalMs = fullMs;
+  record.state.timerRemainingMs = fullMs;
+  record.state.upcomingQueue = record.pool.slice(
+    record.state.currentPlayerIndex + 1,
+    record.state.currentPlayerIndex + 13
+  );
+  record.gavelEndsAt = null;
+  record.rtmDeadlineAt = null;
+  record.nextAIRTMAt = null;
+  record.bidDeadlineAt = record.state.phase === "live" ? now + fullMs : null;
+
+  if (record.state.phase === "live") {
+    scheduleNextAI(record, now);
+  }
+}
+
+function finalizeSaleInternal(
+  record: ServerlessRoomRecord,
+  player: Player,
+  winnerId: TeamId,
+  price: number,
+  viaRTM: boolean,
+  now: number
+) {
+  const team = record.state.teams[winnerId];
+  const bought: BoughtPlayer = {
+    ...player,
+    soldPrice: price,
+    boughtBy: winnerId,
+    soldAtTimestamp: now,
+    viaRTM,
+  };
+  team.squad.push(bought);
+  team.purseRemaining -= price;
+  if (player.isOverseas) team.overseasCount++;
+  record.state.soldCount++;
+
+  const gavel: GavelEvent = {
+    type: "SOLD",
+    player,
+    soldTo: winnerId,
+    soldPrice: price,
+    viaRTM,
+    isMarquee: player.auctionSet === "Marquee" || price >= 1000,
+    timestamp: now,
+  };
+
+  record.state.lastGavel = gavel;
+  record.state.rtmState = null;
+  record.state.timerRemainingMs = 0;
+  record.bidDeadlineAt = null;
+  record.rtmDeadlineAt = null;
+  record.nextAIBidAt = null;
+  record.nextAIBidTeamId = null;
+  record.nextAIRTMAt = null;
+  record.gavelEndsAt = now + GAVEL_DURATION_MS;
+
+  record.state.bidHistory.unshift(
+    makeLog({
+      type: "sold",
+      teamId: winnerId,
+      playerName: player.name,
+      amountLakhs: price,
+      message: `SOLD${viaRTM ? " (RTM)" : ""}! ${player.name} goes to ${IPL_TEAMS[winnerId].shortName} for ${formatINR(price)}!`,
+    })
+  );
+  record.state.bidHistory = record.state.bidHistory.slice(0, 120);
+  record.state.canUnlockPostAuction = Object.values(record.state.teams).every(
+    (t) => t.squad.length >= record.state.settings.minSquadSize
+  );
+}
+
+function finalizeUnsoldInternal(
+  record: ServerlessRoomRecord,
+  player: Player,
+  now: number
+) {
+  record.state.unsoldCount++;
+  record.state.unsoldPlayers.push(player);
+  record.state.lastGavel = {
+    type: "UNSOLD",
+    player,
+    isMarquee: false,
+    timestamp: now,
+  };
+  record.state.timerRemainingMs = 0;
+  record.bidDeadlineAt = null;
+  record.nextAIBidAt = null;
+  record.nextAIBidTeamId = null;
+  record.gavelEndsAt = now + GAVEL_DURATION_MS;
+
+  record.state.bidHistory.unshift(
+    makeLog({
+      type: "unsold",
+      playerName: player.name,
+      message: `UNSOLD — ${player.name} (${formatINR(player.basePrice)} base) passes.`,
+    })
+  );
+  record.state.bidHistory = record.state.bidHistory.slice(0, 120);
+}
+
+function resolveCurrentPlayerInternal(record: ServerlessRoomRecord, now: number) {
+  const player = record.state.currentPlayer;
+  if (!player) return;
+
+  // Check RTM eligibility
+  if (
+    record.state.highestBidder &&
+    record.state.currentBid > 0 &&
+    player.previousTeam &&
+    player.previousTeam !== record.state.highestBidder
+  ) {
+    const rtmTeam = record.state.teams[player.previousTeam];
+    const maxAff = getMaxAffordableBid(rtmTeam, record.state.settings);
+    const canUseRTM =
+      rtmTeam.rtmCardsRemaining > 0 &&
+      rtmTeam.squad.length < record.state.settings.maxSquadSize &&
+      (!player.isOverseas ||
+        rtmTeam.overseasCount < record.state.settings.maxOverseas) &&
+      record.state.currentBid <= maxAff;
+
+    if (canUseRTM) {
+      const rtmState: RTMState = {
+        stage: "awaiting_rtm_decision",
+        player,
+        rtmTeamId: player.previousTeam,
+        winningTeamId: record.state.highestBidder,
+        originalBidLakhs: record.state.currentBid,
+        currentPriceLakhs: record.state.currentBid,
+        counterRaised: false,
+        timerRemainingMs: RTM_DECISION_MS,
+        timerTotalMs: RTM_DECISION_MS,
+      };
+      record.state.rtmState = rtmState;
+      record.state.timerRemainingMs = 0;
+      record.bidDeadlineAt = null;
+      record.nextAIBidAt = null;
+      record.nextAIBidTeamId = null;
+      record.rtmDeadlineAt = now + RTM_DECISION_MS;
+
+      record.state.bidHistory.unshift(
+        makeLog({
+          type: "rtm",
+          teamId: player.previousTeam,
+          playerName: player.name,
+          amountLakhs: record.state.currentBid,
+          message: `RTM WINDOW! ${player.previousTeam} can match ${formatINR(record.state.currentBid)} for ${player.name}.`,
+        })
+      );
+      scheduleNextAIRTM(record, now);
+      return;
+    }
+  }
+
+  if (record.state.highestBidder && record.state.currentBid > 0) {
+    finalizeSaleInternal(
+      record,
+      player,
+      record.state.highestBidder,
+      record.state.currentBid,
+      false,
+      now
+    );
+  } else {
+    finalizeUnsoldInternal(record, player, now);
+  }
+}
+
+function applyBidInternal(
+  record: ServerlessRoomRecord,
+  teamId: TeamId,
+  actorId: string | "AI",
+  now: number
+): { ok: boolean; error?: string } {
+  if (
+    record.state.phase !== "live" ||
+    record.gavelEndsAt !== null ||
+    record.state.rtmState !== null ||
+    !record.state.currentPlayer
+  ) {
+    return { ok: false, error: "Bidding is not currently open." };
+  }
+
+  const team = record.state.teams[teamId];
+  if (!team) return { ok: false, error: "Invalid team." };
+
+  if (actorId !== "AI") {
+    if (team.controllerType !== "human" || team.socketId !== actorId) {
+      return { ok: false, error: "You do not control this franchise." };
+    }
+  } else if (team.controllerType !== "ai") {
+    return { ok: false, error: "Team is no longer AI controlled." };
+  }
+
+  const eligibility = checkBidEligibility(
+    team,
+    record.state.currentPlayer,
+    record.state.currentBid,
+    record.state.highestBidder,
+    record.state.settings
+  );
+  if (!eligibility.allowed) {
+    return { ok: false, error: eligibility.reason };
+  }
+
+  const hadPriorBid = record.state.highestBidder !== null;
+  const newBid = getNextBidAmount(
+    record.state.currentBid,
+    record.state.currentPlayer.basePrice,
+    hadPriorBid
+  );
+
+  record.state.currentBid = newBid;
+  record.state.highestBidder = teamId;
+
+  const fullMs = record.state.settings.bidTimerSeconds * 1000;
+  const currentRem = record.bidDeadlineAt
+    ? Math.max(0, record.bidDeadlineAt - now)
+    : fullMs;
+  const nextRem =
+    record.state.settings.snipeProtection && hadPriorBid
+      ? Math.max(currentRem, Math.min(fullMs, 4000))
+      : fullMs;
+
+  record.state.timerTotalMs = fullMs;
+  record.state.timerRemainingMs = nextRem;
+  record.bidDeadlineAt = now + nextRem;
+
+  record.state.bidHistory.unshift(
+    makeLog({
+      type: "bid",
+      teamId,
+      managerName: team.managerName,
+      isAI: team.controllerType === "ai",
+      playerName: record.state.currentPlayer.name,
+      amountLakhs: newBid,
+      message: `${teamId} bids ${formatINR(newBid)} for ${record.state.currentPlayer.name}`,
+    })
+  );
+  record.state.bidHistory = record.state.bidHistory.slice(0, 120);
+
+  scheduleNextAI(record, now);
+  return { ok: true };
+}
+
+function applyRTMResponseInternal(
+  record: ServerlessRoomRecord,
+  actorId: string | "AI",
+  accept: boolean,
+  now: number
+): { ok: boolean; error?: string } {
+  const rtm = record.state.rtmState;
+  if (!rtm) return { ok: false, error: "No active RTM window." };
+  if (
+    rtm.stage !== "awaiting_rtm_decision" &&
+    rtm.stage !== "awaiting_rtm_final"
+  ) {
+    return { ok: false, error: "Not waiting on RTM franchise decision." };
+  }
+
+  const rtmTeam = record.state.teams[rtm.rtmTeamId];
+  if (actorId !== "AI") {
+    if (rtmTeam.controllerType !== "human" || rtmTeam.socketId !== actorId) {
+      return { ok: false, error: `Only ${rtm.rtmTeamId} can decide on RTM.` };
+    }
+  }
+
+  record.nextAIRTMAt = null;
+
+  if (rtm.stage === "awaiting_rtm_decision") {
+    if (!accept) {
+      record.state.bidHistory.unshift(
+        makeLog({
+          type: "rtm",
+          teamId: rtm.rtmTeamId,
+          playerName: rtm.player.name,
+          message: `${rtm.rtmTeamId} declined RTM for ${rtm.player.name}.`,
+        })
+      );
+      finalizeSaleInternal(
+        record,
+        rtm.player,
+        rtm.winningTeamId,
+        rtm.originalBidLakhs,
+        false,
+        now
+      );
+      return { ok: true };
+    }
+
+    const winTeam = record.state.teams[rtm.winningTeamId];
+    const maxWin = getMaxAffordableBid(winTeam, record.state.settings);
+    record.state.bidHistory.unshift(
+      makeLog({
+        type: "rtm",
+        teamId: rtm.rtmTeamId,
+        playerName: rtm.player.name,
+        amountLakhs: rtm.originalBidLakhs,
+        message: `RTM CARD PLAYED! ${rtm.rtmTeamId} matches ${formatINR(rtm.originalBidLakhs)} — ${rtm.winningTeamId} gets 1 final raise.`,
+      })
+    );
+
+    if (maxWin < rtm.originalBidLakhs + 25) {
+      rtmTeam.rtmCardsRemaining = Math.max(0, rtmTeam.rtmCardsRemaining - 1);
+      finalizeSaleInternal(
+        record,
+        rtm.player,
+        rtm.rtmTeamId,
+        rtm.originalBidLakhs,
+        true,
+        now
+      );
+      return { ok: true };
+    }
+
+    rtm.stage = "awaiting_counter_raise";
+    rtm.timerRemainingMs = RTM_DECISION_MS;
+    rtm.timerTotalMs = RTM_DECISION_MS;
+    record.rtmDeadlineAt = now + RTM_DECISION_MS;
+    scheduleNextAIRTM(record, now);
+    return { ok: true };
+  }
+
+  // awaiting_rtm_final
+  if (accept) {
+    const maxRtm = getMaxAffordableBid(rtmTeam, record.state.settings);
+    if (rtm.currentPriceLakhs > maxRtm) {
+      return { ok: false, error: "Insufficient purse to match final raise." };
+    }
+    rtmTeam.rtmCardsRemaining = Math.max(0, rtmTeam.rtmCardsRemaining - 1);
+    record.state.bidHistory.unshift(
+      makeLog({
+        type: "rtm",
+        teamId: rtm.rtmTeamId,
+        playerName: rtm.player.name,
+        amountLakhs: rtm.currentPriceLakhs,
+        message: `${rtm.rtmTeamId} MATCHED ${formatINR(rtm.currentPriceLakhs)} via RTM!`,
+      })
+    );
+    finalizeSaleInternal(
+      record,
+      rtm.player,
+      rtm.rtmTeamId,
+      rtm.currentPriceLakhs,
+      true,
+      now
+    );
+    return { ok: true };
+  } else {
+    record.state.bidHistory.unshift(
+      makeLog({
+        type: "rtm",
+        teamId: rtm.rtmTeamId,
+        playerName: rtm.player.name,
+        message: `${rtm.rtmTeamId} walked away from ${formatINR(rtm.currentPriceLakhs)} (RTM card preserved).`,
+      })
+    );
+    finalizeSaleInternal(
+      record,
+      rtm.player,
+      rtm.winningTeamId,
+      rtm.currentPriceLakhs,
+      false,
+      now
+    );
+    return { ok: true };
+  }
+}
+
+function applyRTMCounterRaiseInternal(
+  record: ServerlessRoomRecord,
+  actorId: string | "AI",
+  amountLakhs: number | null,
+  now: number
+): { ok: boolean; error?: string } {
+  const rtm = record.state.rtmState;
+  if (!rtm || rtm.stage !== "awaiting_counter_raise") {
+    return { ok: false, error: "Not waiting on a counter-raise." };
+  }
+
+  const winTeam = record.state.teams[rtm.winningTeamId];
+  const rtmTeam = record.state.teams[rtm.rtmTeamId];
+
+  if (actorId !== "AI") {
+    if (winTeam.controllerType !== "human" || winTeam.socketId !== actorId) {
+      return { ok: false, error: `Only ${rtm.winningTeamId} can submit a raise.` };
+    }
+  }
+
+  record.nextAIRTMAt = null;
+
+  if (amountLakhs === null || amountLakhs <= rtm.originalBidLakhs) {
+    rtmTeam.rtmCardsRemaining = Math.max(0, rtmTeam.rtmCardsRemaining - 1);
+    record.state.bidHistory.unshift(
+      makeLog({
+        type: "rtm",
+        teamId: rtm.winningTeamId,
+        playerName: rtm.player.name,
+        message: `${rtm.winningTeamId} held at ${formatINR(rtm.originalBidLakhs)} — ${rtm.rtmTeamId} wins via RTM!`,
+      })
+    );
+    finalizeSaleInternal(
+      record,
+      rtm.player,
+      rtm.rtmTeamId,
+      rtm.originalBidLakhs,
+      true,
+      now
+    );
+    return { ok: true };
+  }
+
+  const rounded = Math.round(amountLakhs / 25) * 25;
+  const maxWin = getMaxAffordableBid(winTeam, record.state.settings);
+  if (rounded > maxWin) {
+    return { ok: false, error: `Exceeds max safe bid (${formatINR(maxWin)}).` };
+  }
+
+  rtm.currentPriceLakhs = rounded;
+  rtm.counterRaised = true;
+  record.state.currentBid = rounded;
+  record.state.bidHistory.unshift(
+    makeLog({
+      type: "rtm",
+      teamId: rtm.winningTeamId,
+      playerName: rtm.player.name,
+      amountLakhs: rounded,
+      message: `FINAL RAISE! ${rtm.winningTeamId} bumps price to ${formatINR(rounded)}!`,
+    })
+  );
+
+  const maxRtm = getMaxAffordableBid(rtmTeam, record.state.settings);
+  if (rounded > maxRtm) {
+    finalizeSaleInternal(record, rtm.player, rtm.winningTeamId, rounded, false, now);
+    return { ok: true };
+  }
+
+  rtm.stage = "awaiting_rtm_final";
+  rtm.timerRemainingMs = RTM_DECISION_MS;
+  rtm.timerTotalMs = RTM_DECISION_MS;
+  record.rtmDeadlineAt = now + RTM_DECISION_MS;
+  scheduleNextAIRTM(record, now);
+  return { ok: true };
+}
+
+/**
+ * Deterministically advances the room clock up to `now` (works 100% on Vercel Serverless!).
+ */
+export function advanceRoomClock(
+  record: ServerlessRoomRecord,
+  now = Date.now()
+): boolean {
+  let mutated = false;
+
+  // Prune reactions older than 4 seconds
+  const freshRx = (record.recentReactions || []).filter(
+    (r) => now - r.timestamp < 4000
+  );
+  if (freshRx.length !== (record.recentReactions || []).length) {
+    record.recentReactions = freshRx;
+  }
+
+  if (record.state.phase !== "live") return mutated;
+
+  for (let step = 0; step < 12; step++) {
+    // 1. Gavel transition finished?
+    if (record.gavelEndsAt !== null) {
+      if (now >= record.gavelEndsAt) {
+        advanceToNextPlayerInternal(record, record.gavelEndsAt);
+        mutated = true;
+        continue;
+      }
+      break;
+    }
+
+    // 2. Active RTM window?
+    if (record.state.rtmState && record.rtmDeadlineAt !== null) {
+      if (record.nextAIRTMAt !== null && now >= record.nextAIRTMAt) {
+        const rtm = record.state.rtmState;
+        const t = record.nextAIRTMAt;
+        if (rtm.stage === "awaiting_counter_raise") {
+          const raiseTo = evaluateAIRTMCounterRaise(
+            record.state.teams[rtm.winningTeamId],
+            rtm.player,
+            rtm.originalBidLakhs,
+            record.state.settings,
+            record.state.code
+          );
+          applyRTMCounterRaiseInternal(record, "AI", raiseTo, t);
+        } else {
+          const accept = evaluateAIRTMDecision(
+            record.state.teams[rtm.rtmTeamId],
+            rtm.player,
+            rtm.currentPriceLakhs,
+            record.state.settings,
+            record.state.code,
+            rtm.stage === "awaiting_rtm_final"
+          );
+          applyRTMResponseInternal(record, "AI", accept, t);
+        }
+        mutated = true;
+        continue;
+      }
+
+      if (now >= record.rtmDeadlineAt) {
+        const stage = record.state.rtmState.stage;
+        const t = record.rtmDeadlineAt;
+        if (stage === "awaiting_counter_raise") {
+          applyRTMCounterRaiseInternal(record, "AI", null, t);
+        } else {
+          applyRTMResponseInternal(record, "AI", false, t);
+        }
+        mutated = true;
+        continue;
+      }
+
+      record.state.rtmState.timerRemainingMs = Math.max(
+        0,
+        record.rtmDeadlineAt - now
+      );
+      break;
+    }
+
+    // 3. Active Bidding Lot
+    if (!record.state.currentPlayer || record.bidDeadlineAt === null) break;
+
+    if (
+      record.nextAIBidAt !== null &&
+      record.nextAIBidTeamId !== null &&
+      record.nextAIBidAt <= record.bidDeadlineAt &&
+      now >= record.nextAIBidAt
+    ) {
+      const t = record.nextAIBidAt;
+      const aiTeam = record.nextAIBidTeamId;
+      record.nextAIBidAt = null;
+      record.nextAIBidTeamId = null;
+      const res = applyBidInternal(record, aiTeam, "AI", t);
+      if (res.ok) {
+        mutated = true;
+        continue;
+      }
+    }
+
+    if (now >= record.bidDeadlineAt) {
+      resolveCurrentPlayerInternal(record, record.bidDeadlineAt);
+      mutated = true;
+      continue;
+    }
+
+    record.state.timerRemainingMs = Math.max(0, record.bidDeadlineAt - now);
+    break;
+  }
+
+  if (mutated) {
+    record.state.updatedAt = now;
+  }
+  return mutated;
+}
+
+// --- Public Serverless Actions ---
+
+export async function createServerlessRoom(params: {
+  hostClientId: string;
+  hostName: string;
+  hostTeamId: TeamId;
+  settings?: Partial<RoomSettings>;
+  soloMode?: boolean;
+}): Promise<ServerlessRoomRecord> {
+  let code = generateRoomCode();
+  for (let i = 0; i < 6; i++) {
+    const existing = await getStoredRoom(code);
+    if (!existing) break;
+    code = generateRoomCode();
+  }
+
+  const dataset = loadPlayersDataset();
+  const pool = buildAuctionOrderPool(dataset.players);
+  const partial = params.settings || {};
+
+  const settings: RoomSettings = {
+    roomName: (
+      partial.roomName ||
+      (params.soloMode
+        ? `${params.hostTeamId} Solo Mega Auction`
+        : "IPL Mega Auction 2027")
+    )
+      .trim()
+      .slice(0, 48),
+    bidTimerSeconds: Math.min(
+      15,
+      Math.max(
+        5,
+        Math.round(partial.bidTimerSeconds ?? (params.soloMode ? 8 : 10))
+      )
+    ),
+    snipeProtection: Boolean(partial.snipeProtection),
+    purseLakhs: Math.max(
+      4000,
+      Math.min(25000, Math.round(partial.purseLakhs ?? 12000))
+    ),
+    rtmCardsPerTeam: Math.min(
+      3,
+      Math.max(0, Math.round(partial.rtmCardsPerTeam ?? 2))
+    ),
+    squadMode: "standard",
+    minSquadSize: 18,
+    maxSquadSize: 25,
+    maxOverseas: Math.min(
+      8,
+      Math.max(4, Math.round(partial.maxOverseas ?? 8))
+    ),
+  };
+
+  const teams = createInitialTeams(settings);
+  const safeHostName = (params.hostName || "Captain").trim().slice(0, 24);
+  teams[params.hostTeamId] = {
+    ...teams[params.hostTeamId],
+    controllerType: "human",
+    managerName: safeHostName,
+    socketId: params.hostClientId,
+    connected: true,
+  };
+
+  const now = Date.now();
+  const state: RoomState = {
+    code,
+    hostSocketId: params.hostClientId,
+    hostName: safeHostName,
+    settings,
+    phase: "lobby",
+    teams,
+    currentPlayerIndex: -1,
+    currentPlayer: null,
+    currentBid: 0,
+    highestBidder: null,
+    timerRemainingMs: settings.bidTimerSeconds * 1000,
+    timerTotalMs: settings.bidTimerSeconds * 1000,
+    rtmState: null,
+    bidHistory: [
+      makeLog({
+        type: "system",
+        message: `${safeHostName} created room "${settings.roomName}" and claimed ${IPL_TEAMS[params.hostTeamId].name}.`,
+      }),
+    ],
+    chatMessages: [],
+    upcomingQueue: pool.slice(0, 12),
+    totalPlayersInPool: pool.length,
+    soldCount: 0,
+    unsoldCount: 0,
+    unsoldPlayers: [],
+    lastGavel: null,
+    playingXIs: {},
+    canUnlockPostAuction: false,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  const record: ServerlessRoomRecord = {
+    state,
+    pool,
+    acceleratedRoundUsed: false,
+    bidDeadlineAt: null,
+    gavelEndsAt: null,
+    rtmDeadlineAt: null,
+    nextAIBidAt: null,
+    nextAIBidTeamId: null,
+    nextAIRTMAt: null,
+    recentReactions: [],
+  };
+
+  if (params.soloMode) {
+    for (const t of Object.values(record.state.teams)) {
+      if (t.controllerType === "unclaimed") {
+        t.controllerType = "ai";
+        t.managerName = `${t.teamId} AI Director`;
+        t.socketId = null;
+        t.connected = true;
+      }
+    }
+    record.state.phase = "live";
+    record.state.bidHistory.unshift(
+      makeLog({
+        type: "system",
+        message: "Solo Arena LIVE! 9 unclaimed franchises auto-assigned to AI Directors.",
+      })
+    );
+    advanceToNextPlayerInternal(record, now);
+  }
+
+  await saveStoredRoom(record);
+  return record;
+}
+
+export async function getLiveRoomState(code: string): Promise<{
+  record: ServerlessRoomRecord | null;
+}> {
+  const record = await getStoredRoom(code);
+  if (!record) return { record: null };
+  const mutated = advanceRoomClock(record, Date.now());
+  if (mutated) {
+    await saveStoredRoom(record);
+  }
+  return { record };
+}
+
+export async function executeRoomAction(
+  code: string,
+  action: string,
+  payload: Record<string, unknown>
+): Promise<{
+  ok: boolean;
+  state?: RoomState;
+  reactions?: ReactionEvent[];
+  error?: string;
+}> {
+  const record = await getStoredRoom(code);
+  if (!record) {
+    return {
+      ok: false,
+      error: `Room "${code.toUpperCase()}" not found. Create a new room or check the 6-character code.`,
+    };
+  }
+
+  const now = Date.now();
+  advanceRoomClock(record, now);
+
+  const clientId = String(payload.clientId || "");
+  const playerName = String(payload.playerName || "Manager").trim().slice(0, 24);
+
+  let error: string | undefined;
+
+  switch (action) {
+    case "join": {
+      let matched = false;
+      for (const t of Object.values(record.state.teams)) {
+        if (t.socketId === clientId) {
+          t.connected = true;
+          matched = true;
+          break;
+        }
+      }
+      if (!matched) {
+        for (const t of Object.values(record.state.teams)) {
+          if (
+            t.controllerType === "human" &&
+            t.managerName.toLowerCase() === playerName.toLowerCase()
+          ) {
+            t.socketId = clientId;
+            t.connected = true;
+            if (record.state.hostName.toLowerCase() === playerName.toLowerCase()) {
+              record.state.hostSocketId = clientId;
+            }
+            break;
+          }
+        }
+      }
+      break;
+    }
+
+    case "claimTeam": {
+      const teamId = payload.teamId as TeamId;
+      const target = record.state.teams[teamId];
+      if (!target) {
+        error = "Invalid franchise.";
+        break;
+      }
+      const isLobby = record.state.phase === "lobby";
+      if (
+        target.controllerType === "human" &&
+        target.socketId !== clientId &&
+        target.connected
+      ) {
+        error = `${teamId} is already controlled by ${target.managerName}.`;
+        break;
+      }
+
+      for (const t of Object.values(record.state.teams)) {
+        if (t.socketId === clientId && t.teamId !== teamId) {
+          if (isLobby) {
+            t.controllerType = "unclaimed";
+            t.managerName = "Open Slot";
+            t.socketId = null;
+            t.connected = false;
+          } else {
+            t.controllerType = "ai";
+            t.managerName = `${t.teamId} AI Director`;
+            t.socketId = null;
+            t.connected = true;
+          }
+        }
+      }
+
+      target.controllerType = "human";
+      target.managerName = playerName;
+      target.socketId = clientId;
+      target.connected = true;
+      record.state.bidHistory.unshift(
+        makeLog({
+          type: "system",
+          teamId,
+          managerName: playerName,
+          message: `${playerName} took charge of ${IPL_TEAMS[teamId].name}.`,
+        })
+      );
+      break;
+    }
+
+    case "start": {
+      if (record.state.hostSocketId !== clientId) {
+        error = "Only the room host can start the auction.";
+        break;
+      }
+      if (record.state.phase !== "lobby") {
+        error = "Auction has already started.";
+        break;
+      }
+      let aiCount = 0;
+      for (const t of Object.values(record.state.teams)) {
+        if (t.controllerType === "unclaimed") {
+          t.controllerType = "ai";
+          t.managerName = `${t.teamId} AI Director`;
+          t.socketId = null;
+          t.connected = true;
+          aiCount++;
+        }
+      }
+      record.state.phase = "live";
+      record.state.bidHistory.unshift(
+        makeLog({
+          type: "system",
+          message: `Auction LIVE! ${aiCount} unclaimed franchise${aiCount === 1 ? "" : "s"} auto-assigned to AI Directors.`,
+        })
+      );
+      advanceToNextPlayerInternal(record, now);
+      break;
+    }
+
+    case "bid": {
+      const res = applyBidInternal(
+        record,
+        payload.teamId as TeamId,
+        clientId,
+        now
+      );
+      if (!res.ok) error = res.error;
+      break;
+    }
+
+    case "rtmRespond": {
+      const res = applyRTMResponseInternal(
+        record,
+        clientId,
+        Boolean(payload.accept),
+        now
+      );
+      if (!res.ok) error = res.error;
+      break;
+    }
+
+    case "rtmCounterRaise": {
+      const amt =
+        payload.amountLakhs === null || payload.amountLakhs === undefined
+          ? null
+          : Number(payload.amountLakhs);
+      const res = applyRTMCounterRaiseInternal(record, clientId, amt, now);
+      if (!res.ok) error = res.error;
+      break;
+    }
+
+    case "chat": {
+      const text = String(payload.text || "").trim().slice(0, 240);
+      if (!text) break;
+      const team = Object.values(record.state.teams).find(
+        (t) => t.controllerType === "human" && t.socketId === clientId
+      );
+      const msg: ChatMessage = {
+        id: `chat-${now}-${Math.random().toString(36).slice(2, 6)}`,
+        timestamp: now,
+        senderName: playerName || team?.managerName || "Manager",
+        teamId: team?.teamId ?? null,
+        text,
+      };
+      record.state.chatMessages.push(msg);
+      if (record.state.chatMessages.length > 100) {
+        record.state.chatMessages = record.state.chatMessages.slice(-100);
+      }
+      break;
+    }
+
+    case "reaction": {
+      const rx: ReactionEvent = {
+        id: `rx-${now}-${Math.random().toString(36).slice(2, 6)}`,
+        emoji: String(payload.emoji || "🔥").slice(0, 4),
+        senderName: playerName,
+        teamId: (payload.teamId as TeamId) || null,
+        timestamp: now,
+      };
+      record.recentReactions = [
+        ...(record.recentReactions || []).slice(-6),
+        rx,
+      ];
+      break;
+    }
+
+    case "togglePause": {
+      if (record.state.hostSocketId !== clientId) {
+        error = "Only the host can pause or resume.";
+        break;
+      }
+      if (record.state.phase === "live") {
+        record.state.phase = "paused";
+        record.bidDeadlineAt = null;
+        record.rtmDeadlineAt = null;
+        record.nextAIBidAt = null;
+        record.nextAIRTMAt = null;
+        record.state.bidHistory.unshift(
+          makeLog({ type: "system", message: "Host paused the auction." })
+        );
+      } else if (record.state.phase === "paused") {
+        record.state.phase = "live";
+        if (record.state.rtmState) {
+          record.rtmDeadlineAt =
+            now + Math.max(2000, record.state.rtmState.timerRemainingMs);
+          scheduleNextAIRTM(record, now);
+        } else if (record.state.currentPlayer) {
+          record.bidDeadlineAt =
+            now + Math.max(2000, record.state.timerRemainingMs);
+          scheduleNextAI(record, now);
+        }
+        record.state.bidHistory.unshift(
+          makeLog({ type: "system", message: "Host resumed the auction." })
+        );
+      }
+      break;
+    }
+
+    case "skip": {
+      if (record.state.hostSocketId !== clientId) {
+        error = "Only the host can fast-track players.";
+        break;
+      }
+      if (record.state.rtmState) {
+        const rtm = record.state.rtmState;
+        finalizeSaleInternal(
+          record,
+          rtm.player,
+          rtm.winningTeamId,
+          rtm.currentPriceLakhs,
+          false,
+          now
+        );
+      } else if (record.state.currentPlayer && !record.gavelEndsAt) {
+        resolveCurrentPlayerInternal(record, now);
+      }
+      break;
+    }
+
+    case "replaceWithAI": {
+      if (record.state.hostSocketId !== clientId) {
+        error = "Only the host can replace managers with AI.";
+        break;
+      }
+      const tid = payload.teamId as TeamId;
+      const t = record.state.teams[tid];
+      if (!t || t.socketId === clientId) {
+        error = "Cannot replace this team.";
+        break;
+      }
+      const oldName = t.managerName;
+      t.controllerType = "ai";
+      t.managerName = `${tid} AI Director`;
+      t.socketId = null;
+      t.connected = true;
+      record.state.bidHistory.unshift(
+        makeLog({
+          type: "system",
+          teamId: tid,
+          message: `Host replaced ${oldName} (${tid}) with AI Director.`,
+        })
+      );
+      if (record.state.phase === "live") {
+        if (record.state.rtmState) scheduleNextAIRTM(record, now);
+        else scheduleNextAI(record, now);
+      }
+      break;
+    }
+
+    case "fastFinish": {
+      if (record.state.hostSocketId !== clientId) {
+        error = "Only the host can auto-complete the auction.";
+        break;
+      }
+      const remaining: Player[] = [];
+      if (record.state.currentPlayer && !record.gavelEndsAt) {
+        remaining.push(record.state.currentPlayer);
+      }
+      for (let i = record.state.currentPlayerIndex + 1; i < record.pool.length; i++) {
+        remaining.push(record.pool[i]);
+      }
+      const fallbackPool = [...record.state.unsoldPlayers];
+
+      const simPlayer = (player: Player, allowDiscountBase: boolean) => {
+        const valuations: { teamId: TeamId; val: number }[] = [];
+        for (const team of Object.values(record.state.teams)) {
+          const eff = allowDiscountBase
+            ? { ...player, basePrice: Math.min(player.basePrice, 30) }
+            : player;
+          const elig = checkBidEligibility(
+            team,
+            eff,
+            0,
+            null,
+            record.state.settings
+          );
+          if (!elig.allowed) continue;
+          let val = computeAIValuationLakhs(
+            team,
+            eff,
+            record.state.settings,
+            record.state.code
+          );
+          if (
+            allowDiscountBase &&
+            team.squad.length < record.state.settings.minSquadSize
+          ) {
+            val = Math.max(val, eff.basePrice);
+          }
+          if (val >= eff.basePrice) valuations.push({ teamId: team.teamId, val });
+        }
+        if (valuations.length === 0) {
+          record.state.unsoldCount++;
+          if (!allowDiscountBase) fallbackPool.push(player);
+          return;
+        }
+        valuations.sort((a, b) => b.val - a.val);
+        const win = valuations[0];
+        const runner = valuations[1];
+        const baseP = allowDiscountBase
+          ? Math.min(player.basePrice, 30)
+          : player.basePrice;
+        const price = runner
+          ? Math.min(win.val, Math.max(baseP, runner.val + 25))
+          : baseP;
+        const team = record.state.teams[win.teamId];
+        team.squad.push({
+          ...player,
+          soldPrice: price,
+          boughtBy: win.teamId,
+          soldAtTimestamp: now,
+        });
+        team.purseRemaining -= price;
+        if (player.isOverseas) team.overseasCount++;
+        record.state.soldCount++;
+      };
+
+      for (const p of remaining) {
+        if (
+          Object.values(record.state.teams).every(
+            (t) => t.squad.length >= record.state.settings.minSquadSize
+          )
+        ) {
+          break;
+        }
+        simPlayer(p, false);
+      }
+      for (const p of fallbackPool) {
+        if (
+          Object.values(record.state.teams).every(
+            (t) => t.squad.length >= record.state.settings.minSquadSize
+          )
+        ) {
+          break;
+        }
+        simPlayer(p, true);
+      }
+
+      completeAuctionInternal(
+        record,
+        "Host auto-completed remaining auction lots via AI Valuation Engine."
+      );
+      break;
+    }
+
+    case "unlockPost": {
+      if (record.state.hostSocketId !== clientId) {
+        error = "Only the host can unlock Post-Auction Hub.";
+        break;
+      }
+      if (!record.state.canUnlockPostAuction) {
+        error = `All 10 teams need at least ${record.state.settings.minSquadSize} players first (or use Auto-Finish & Sim).`;
+        break;
+      }
+      completeAuctionInternal(record, "All squads ready! Post-Auction Hub unlocked.");
+      break;
+    }
+
+    case "saveXI": {
+      const config = payload.config as PlayingXIConfig;
+      const team = record.state.teams[config.teamId];
+      if (!team) {
+        error = "Invalid team.";
+        break;
+      }
+      const isHost = record.state.hostSocketId === clientId;
+      const isOwner = team.socketId === clientId;
+      if (!isHost && !isOwner) {
+        error = "You can only edit your own Playing XI.";
+        break;
+      }
+      const requiredXI = Math.min(11, team.squad.length);
+      if (config.playerIds.length !== requiredXI) {
+        error = `Playing XI must have ${requiredXI} players.`;
+        break;
+      }
+      const squadIds = new Set(team.squad.map((p) => p.id));
+      record.state.playingXIs[config.teamId] = {
+        ...config,
+        impactSubIds: (config.impactSubIds || [])
+          .filter((id) => squadIds.has(id) && !config.playerIds.includes(id))
+          .slice(0, 4),
+      };
+      break;
+    }
+
+    default:
+      error = `Unknown action: ${action}`;
+  }
+
+  record.state.updatedAt = now;
+  await saveStoredRoom(record);
+
+  if (error) {
+    return {
+      ok: false,
+      error,
+      state: record.state,
+      reactions: record.recentReactions,
+    };
+  }
+
+  return {
+    ok: true,
+    state: record.state,
+    reactions: record.recentReactions,
+  };
+}
