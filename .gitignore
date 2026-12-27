@@ -1,0 +1,8 @@
+node_modules/
+.next/
+out/
+.env*.local
+data/players-cache.json
+data/rooms-store.json
+*.log
+*.tsbuildinfo
