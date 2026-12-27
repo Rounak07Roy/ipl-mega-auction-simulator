@@ -26,8 +26,9 @@ export default function RoomPage({
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [reactions, setReactions] = useState<ReactionEvent[]>([]);
 
-  const lastPollAtRef = useRef<number>(Date.now());
   const inFlightRef = useRef<boolean>(false);
+  const hasRoomRef = useRef<boolean>(false);
+  const actionSeqRef = useRef<number>(0);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -44,9 +45,41 @@ export default function RoomPage({
     }
   }, []);
 
+  const pollNow = useCallback(async () => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
+    const seqAtStart = actionSeqRef.current;
+    try {
+      const res = await fetch(`/api/rooms/${code}`, { cache: "no-store" });
+      const data = (await res.json()) as {
+        ok: boolean;
+        state?: RoomState;
+        reactions?: ReactionEvent[];
+        error?: string;
+      };
+      // Discard stale poll if a user action mutated state while this GET was in flight
+      if (actionSeqRef.current !== seqAtStart) return;
+
+      if (data.ok && data.state) {
+        hasRoomRef.current = true;
+        setRoom(data.state);
+        if (Array.isArray(data.reactions)) {
+          setReactions(data.reactions);
+        }
+      } else if (res.status === 404 && !hasRoomRef.current) {
+        setErrorMsg(data.error || `Room ${code} not found.`);
+      }
+    } catch {
+      // Ignore transient poll errors
+    } finally {
+      inFlightRef.current = false;
+    }
+  }, [code]);
+
   const sendAction = useCallback(
     async (action: string, extra: Record<string, unknown> = {}) => {
       if (!clientId) return;
+      actionSeqRef.current += 1;
       try {
         const res = await fetch(`/api/rooms/${code}/action`, {
           method: "POST",
@@ -65,7 +98,7 @@ export default function RoomPage({
           error?: string;
         };
         if (data.state) {
-          lastPollAtRef.current = Date.now();
+          hasRoomRef.current = true;
           setRoom(data.state);
           setErrorMsg(null);
         }
@@ -96,70 +129,53 @@ export default function RoomPage({
     sendAction("join");
   }, [clientId, playerName, needsNamePrompt, sendAction]);
 
-  // Live serverless polling (fast during live auction, relaxed in lobby/post-auction)
+  const roomPhase = room?.phase;
+  const hasGavel = Boolean(room?.lastGavel);
+  const rtmStage = room?.rtmState?.stage ?? null;
+
+  // Stable live serverless polling (NEVER depends on `room` object!)
   useEffect(() => {
     if (!clientId || !playerName || needsNamePrompt || errorMsg) return;
 
     const intervalMs =
-      room?.phase === "live"
-        ? 550
-        : room?.phase === "completed"
+      roomPhase === "live"
+        ? 450
+        : roomPhase === "completed"
           ? 3000
-          : 1400;
+          : 1200;
 
-    const id = setInterval(async () => {
-      if (inFlightRef.current) return;
-      inFlightRef.current = true;
-      try {
-        const res = await fetch(`/api/rooms/${code}`, { cache: "no-store" });
-        const data = (await res.json()) as {
-          ok: boolean;
-          state?: RoomState;
-          reactions?: ReactionEvent[];
-          error?: string;
-        };
-        if (data.ok && data.state) {
-          lastPollAtRef.current = Date.now();
-          setRoom(data.state);
-          if (Array.isArray(data.reactions)) {
-            setReactions(data.reactions);
-          }
-        } else if (res.status === 404 && !room) {
-          setErrorMsg(data.error || `Room ${code} not found.`);
-        }
-      } catch {
-        // Ignore transient poll errors
-      } finally {
-        inFlightRef.current = false;
-      }
+    const id = setInterval(() => {
+      void pollNow();
     }, intervalMs);
 
     return () => clearInterval(id);
-  }, [code, clientId, playerName, needsNamePrompt, errorMsg, room?.phase, room]);
+  }, [code, clientId, playerName, needsNamePrompt, errorMsg, roomPhase, pollNow]);
 
-  // Silky-smooth 100ms local countdown interpolation between server polls
+  // Smooth 100ms local countdown interpolation between server polls
   useEffect(() => {
-    if (!room || room.phase !== "live" || room.lastGavel) return;
+    if (roomPhase !== "live" || hasGavel) return;
     const tick = setInterval(() => {
       setRoom((prev) => {
         if (!prev || prev.phase !== "live" || prev.lastGavel) return prev;
         if (prev.rtmState) {
+          const nextMs = Math.max(0, prev.rtmState.timerRemainingMs - 100);
           return {
             ...prev,
             rtmState: {
               ...prev.rtmState,
-              timerRemainingMs: Math.max(0, prev.rtmState.timerRemainingMs - 100),
+              timerRemainingMs: nextMs,
             },
           };
         }
+        const nextMs = Math.max(0, prev.timerRemainingMs - 100);
         return {
           ...prev,
-          timerRemainingMs: Math.max(0, prev.timerRemainingMs - 100),
+          timerRemainingMs: nextMs,
         };
       });
     }, 100);
     return () => clearInterval(tick);
-  }, [room?.phase, room?.lastGavel, room?.rtmState?.stage]);
+  }, [roomPhase, hasGavel, rtmStage]);
 
   const myTeamId: TeamId | null = room
     ? (Object.values(room.teams).find(
