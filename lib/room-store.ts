@@ -1,5 +1,6 @@
 import fs from "fs";
 import path from "path";
+import { createClient, type RedisClientType } from "redis";
 import { Player, ReactionEvent, RoomState, TeamId } from "./types";
 
 export interface ServerlessRoomRecord {
@@ -21,35 +22,74 @@ const STORE_PATH = IS_VERCEL
   ? "/tmp/ipl-rooms-store.json"
   : path.join(process.cwd(), "data", "rooms-store.json");
 
-const REDIS_URL =
+const REDIS_TCP_URL = process.env.REDIS_URL || "";
+const UPSTASH_URL =
   process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL || "";
-const REDIS_TOKEN =
+const UPSTASH_TOKEN =
   process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN || "";
-const USE_REDIS = Boolean(REDIS_URL && REDIS_TOKEN);
+
+const USE_TCP_REDIS = Boolean(REDIS_TCP_URL);
+const USE_UPSTASH_REST = !USE_TCP_REDIS && Boolean(UPSTASH_URL && UPSTASH_TOKEN);
 
 const ROOM_TTL_SECONDS = 60 * 60 * 24 * 3; // 3 days
 
-// In-memory warm cache shared across requests in the same serverless instance
 const globalStore = globalThis as unknown as {
   __iplServerlessRooms?: Map<string, ServerlessRoomRecord>;
   __iplStoreHydrated?: boolean;
+  __iplRedisClient?: RedisClientType;
+  __iplRedisConnecting?: Promise<RedisClientType> | null;
 };
 
 const memMap =
   globalStore.__iplServerlessRooms ?? new Map<string, ServerlessRoomRecord>();
 globalStore.__iplServerlessRooms = memMap;
 
-async function redisCommand(args: (string | number)[]): Promise<unknown> {
-  const res = await fetch(REDIS_URL, {
+async function getTcpRedisClient(): Promise<RedisClientType> {
+  if (globalStore.__iplRedisClient?.isOpen) {
+    return globalStore.__iplRedisClient;
+  }
+  if (globalStore.__iplRedisConnecting) {
+    return globalStore.__iplRedisConnecting;
+  }
+
+  const client = createClient({
+    url: REDIS_TCP_URL,
+    socket: {
+      connectTimeout: 4000,
+      reconnectStrategy: (retries) => (retries > 2 ? false : 200),
+    },
+  }) as RedisClientType;
+
+  client.on("error", () => {
+    // Handled by caller fallback
+  });
+
+  globalStore.__iplRedisConnecting = client
+    .connect()
+    .then(() => {
+      globalStore.__iplRedisClient = client;
+      globalStore.__iplRedisConnecting = null;
+      return client;
+    })
+    .catch((err) => {
+      globalStore.__iplRedisConnecting = null;
+      throw err;
+    });
+
+  return globalStore.__iplRedisConnecting;
+}
+
+async function upstashCommand(args: (string | number)[]): Promise<unknown> {
+  const res = await fetch(UPSTASH_URL, {
     method: "POST",
     headers: {
-      Authorization: `Bearer ${REDIS_TOKEN}`,
+      Authorization: `Bearer ${UPSTASH_TOKEN}`,
       "Content-Type": "application/json",
     },
     body: JSON.stringify(args),
     cache: "no-store",
   });
-  if (!res.ok) throw new Error(`Redis HTTP ${res.status}`);
+  if (!res.ok) throw new Error(`Redis REST HTTP ${res.status}`);
   const data = (await res.json()) as { result?: unknown };
   return data.result;
 }
@@ -89,9 +129,21 @@ export async function getStoredRoom(
   const code = rawCode.trim().toUpperCase();
   hydrateLocalDiskOnce();
 
-  if (USE_REDIS) {
+  if (USE_TCP_REDIS) {
     try {
-      const raw = (await redisCommand(["GET", `ipl:room:${code}`])) as
+      const client = await getTcpRedisClient();
+      const raw = await client.get(`ipl:room:${code}`);
+      if (raw) {
+        const parsed = JSON.parse(raw) as ServerlessRoomRecord;
+        memMap.set(code, parsed);
+        return parsed;
+      }
+    } catch {
+      // Fallback to warm memory
+    }
+  } else if (USE_UPSTASH_REST) {
+    try {
+      const raw = (await upstashCommand(["GET", `ipl:room:${code}`])) as
         | string
         | null;
       if (raw) {
@@ -113,16 +165,27 @@ export async function saveStoredRoom(
   const code = record.state.code.toUpperCase();
   memMap.set(code, record);
 
-  if (USE_REDIS) {
+  if (USE_TCP_REDIS) {
     try {
-      await redisCommand([
+      const client = await getTcpRedisClient();
+      await client.set(`ipl:room:${code}`, JSON.stringify(record), {
+        EX: ROOM_TTL_SECONDS,
+      });
+      await client.sAdd("ipl:rooms:index", code);
+      return;
+    } catch {
+      // Fallback to local disk/memory
+    }
+  } else if (USE_UPSTASH_REST) {
+    try {
+      await upstashCommand([
         "SET",
         `ipl:room:${code}`,
         JSON.stringify(record),
         "EX",
         ROOM_TTL_SECONDS,
       ]);
-      await redisCommand(["SADD", "ipl:rooms:index", code]);
+      await upstashCommand(["SADD", "ipl:rooms:index", code]);
       return;
     } catch {
       // Fallback to local disk/memory
@@ -144,9 +207,24 @@ export async function listStoredRooms(): Promise<
 > {
   hydrateLocalDiskOnce();
 
-  if (USE_REDIS) {
+  if (USE_TCP_REDIS) {
     try {
-      const codes = (await redisCommand(["SMEMBERS", "ipl:rooms:index"])) as
+      const client = await getTcpRedisClient();
+      const codes = await client.sMembers("ipl:rooms:index");
+      if (Array.isArray(codes) && codes.length > 0) {
+        const fetched = await Promise.all(
+          codes.slice(0, 20).map((c) => getStoredRoom(c))
+        );
+        for (const r of fetched) {
+          if (r) memMap.set(r.state.code, r);
+        }
+      }
+    } catch {
+      // Fall back to warm memory
+    }
+  } else if (USE_UPSTASH_REST) {
+    try {
+      const codes = (await upstashCommand(["SMEMBERS", "ipl:rooms:index"])) as
         | string[]
         | null;
       if (Array.isArray(codes) && codes.length > 0) {
@@ -178,5 +256,5 @@ export async function listStoredRooms(): Promise<
 }
 
 export function isRedisConfigured(): boolean {
-  return USE_REDIS;
+  return USE_TCP_REDIS || USE_UPSTASH_REST;
 }
