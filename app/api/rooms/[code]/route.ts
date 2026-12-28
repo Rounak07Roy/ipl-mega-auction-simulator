@@ -5,11 +5,12 @@ import { deleteStoredRoom } from "@/lib/room-store";
 export const dynamic = "force-dynamic";
 
 export async function GET(
-  _req: NextRequest,
+  req: NextRequest,
   context: { params: Promise<{ code: string }> }
 ) {
   const { code } = await context.params;
-  const { record } = await getLiveRoomState(code);
+  const clientId = req.nextUrl.searchParams.get("clientId") || undefined;
+  const { record } = await getLiveRoomState(code, clientId);
 
   if (!record) {
     return NextResponse.json(

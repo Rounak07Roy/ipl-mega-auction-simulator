@@ -135,7 +135,8 @@ export default function RoomPage({
     const abortTimer = setTimeout(() => controller.abort(), 2200);
 
     try {
-      const res = await fetch(`/api/rooms/${code}`, {
+      const qs = clientId ? `?clientId=${encodeURIComponent(clientId)}` : "";
+      const res = await fetch(`/api/rooms/${code}${qs}`, {
         cache: "no-store",
         signal: controller.signal,
       });
@@ -177,7 +178,7 @@ export default function RoomPage({
     } finally {
       inFlightRef.current = false;
     }
-  }, [code, isLocalSolo]);
+  }, [code, clientId, isLocalSolo]);
 
   const sendAction = useCallback(
     async (action: string, extra: Record<string, unknown> = {}) => {

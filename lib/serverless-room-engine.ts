@@ -28,6 +28,7 @@ import {
   evaluateAIRTMDecision,
   evaluateNextAIBid,
   selectOptimalPlayingXI,
+  simulateFastForwardAuction,
 } from "./ai-bidder";
 import {
   getStoredRoom,
@@ -77,6 +78,44 @@ function buildEliteDuelPool(allPlayers: Player[]): Player[] {
 
 const RTM_DECISION_MS = 10000;
 const GAVEL_DURATION_MS = 2400;
+const DISCONNECT_AI_TIMEOUT_MS = 25000; // 25s without poll/action -> seamless AI Auto-Pilot takeover
+
+function touchClientHeartbeat(
+  record: ServerlessRoomRecord,
+  clientId: string | undefined,
+  now: number
+): boolean {
+  if (!clientId) return false;
+  if (!record.clientHeartbeats) record.clientHeartbeats = {};
+  record.clientHeartbeats[clientId] = now;
+
+  // Seamless Reconnect: if this human was temporarily handed to AI Auto-Pilot, restore their seat!
+  let restored = false;
+  for (const t of Object.values(record.state.teams)) {
+    if (
+      t.controllerType === "ai" &&
+      t.disconnectedOwner &&
+      t.disconnectedOwner.socketId === clientId
+    ) {
+      const origName = t.disconnectedOwner.managerName;
+      t.controllerType = "human";
+      t.socketId = clientId;
+      t.managerName = origName;
+      t.connected = true;
+      t.disconnectedOwner = null;
+      record.state.bidHistory.unshift(
+        makeLog({
+          type: "system",
+          teamId: t.teamId,
+          message: `✅ ${origName} reconnected and resumed control of ${t.teamId}!`,
+        })
+      );
+      record.state.bidHistory = record.state.bidHistory.slice(0, 45);
+      restored = true;
+    }
+  }
+  return restored;
+}
 
 function makeLog(entry: Omit<BidLogEntry, "id" | "timestamp">): BidLogEntry {
   return {
@@ -697,6 +736,39 @@ export function advanceRoomClock(
 
   if (record.state.phase !== "live") return { mutated, poolUpdated };
 
+  // Disconnect Fallback: if a human stops polling for 25s mid-auction, seamlessly hand
+  // their seat to AI Auto-Pilot so the room NEVER stalls (and restore if they reconnect).
+  if (record.clientHeartbeats) {
+    let anyAutoPilotTaken = false;
+    for (const t of Object.values(record.state.teams)) {
+      if (t.controllerType !== "human" || !t.socketId) continue;
+      const lastSeen = record.clientHeartbeats[t.socketId];
+      if (lastSeen && now - lastSeen > DISCONNECT_AI_TIMEOUT_MS) {
+        const origName = t.managerName;
+        const origSocket = t.socketId;
+        t.disconnectedOwner = { socketId: origSocket, managerName: origName };
+        t.controllerType = "ai";
+        t.connected = false;
+        t.socketId = null;
+        t.managerName = `${origName} (AI Auto-Pilot)`;
+        record.state.bidHistory.unshift(
+          makeLog({
+            type: "system",
+            teamId: t.teamId,
+            message: `⚡ ${origName} disconnected — AI Auto-Pilot seamlessly took over ${t.teamId}!`,
+          })
+        );
+        record.state.bidHistory = record.state.bidHistory.slice(0, 45);
+        anyAutoPilotTaken = true;
+        mutated = true;
+      }
+    }
+    if (anyAutoPilotTaken) {
+      if (record.state.rtmState) scheduleNextAIRTM(record, now);
+      else if (record.nextAIBidAt === null) scheduleNextAI(record, now);
+    }
+  }
+
   for (let step = 0; step < 3; step++) {
     // 1. Gavel transition finished?
     if (record.gavelEndsAt !== null) {
@@ -948,6 +1020,7 @@ export async function createServerlessRoom(params: {
     nextAIRTMAt: null,
     recentReactions: [],
     participants: { [params.hostClientId]: safeHostName },
+    clientHeartbeats: { [params.hostClientId]: now },
   };
 
   if (params.soloMode) {
@@ -973,13 +1046,22 @@ export async function createServerlessRoom(params: {
   return record;
 }
 
-export async function getLiveRoomState(code: string): Promise<{
+export async function getLiveRoomState(
+  code: string,
+  clientId?: string
+): Promise<{
   record: ServerlessRoomRecord | null;
 }> {
   const record = await getStoredRoom(code);
   if (!record) return { record: null };
-  const { mutated, poolUpdated } = advanceRoomClock(record, Date.now());
-  if (mutated) {
+  const now = Date.now();
+  const prevHb = clientId ? record.clientHeartbeats?.[clientId] ?? 0 : now;
+  const restored = touchClientHeartbeat(record, clientId, now);
+  const { mutated, poolUpdated } = advanceRoomClock(record, now);
+  // Persist heartbeat every ~8s so Redis stays warm for disconnect detection without extra writes
+  const shouldPersistHeartbeat = Boolean(clientId && now - prevHb >= 8000);
+  if (mutated || restored || shouldPersistHeartbeat) {
+    if (restored) record.state.updatedAt = now;
     await saveStoredRoom(record, poolUpdated);
   }
   return { record };
@@ -1023,6 +1105,7 @@ export async function executeRoomAction(
   const clientId = String(payload.clientId || "");
   const playerName = String(payload.playerName || "Manager").trim().slice(0, 24);
   if (!record.participants) record.participants = {};
+  touchClientHeartbeat(record, clientId, now);
 
   let error: string | undefined;
   let errorCode: string | undefined;
@@ -1381,86 +1464,23 @@ export async function executeRoomAction(
       for (let i = record.state.currentPlayerIndex + 1; i < record.pool.length; i++) {
         remaining.push(record.pool[i]);
       }
-      const fallbackPool = [...record.state.unsoldPlayers];
 
-      const simPlayer = (player: Player, allowDiscountBase: boolean) => {
-        const valuations: { teamId: TeamId; val: number }[] = [];
-        for (const team of activeTeams(record)) {
-          const eff = allowDiscountBase
-            ? { ...player, basePrice: Math.min(player.basePrice, 30) }
-            : player;
-          const elig = checkBidEligibility(
-            team,
-            eff,
-            0,
-            null,
-            record.state.settings
-          );
-          if (!elig.allowed) continue;
-          let val = computeAIValuationLakhs(
-            team,
-            eff,
-            record.state.settings,
-            record.state.code
-          );
-          if (
-            allowDiscountBase &&
-            team.squad.length < record.state.settings.minSquadSize
-          ) {
-            val = Math.max(val, eff.basePrice);
-          }
-          if (val >= eff.basePrice) valuations.push({ teamId: team.teamId, val });
-        }
-        if (valuations.length === 0) {
-          record.state.unsoldCount++;
-          if (!allowDiscountBase) fallbackPool.push(player);
-          return;
-        }
-        valuations.sort((a, b) => b.val - a.val);
-        const win = valuations[0];
-        const runner = valuations[1];
-        const baseP = allowDiscountBase
-          ? Math.min(player.basePrice, 30)
-          : player.basePrice;
-        const price = runner
-          ? Math.min(win.val, Math.max(baseP, runner.val + 25))
-          : baseP;
-        const team = record.state.teams[win.teamId];
-        team.squad.push({
-          ...player,
-          soldPrice: price,
-          boughtBy: win.teamId,
-          soldAtTimestamp: now,
-        });
-        team.purseRemaining -= price;
-        if (player.isOverseas) team.overseasCount++;
-        record.state.soldCount++;
-      };
+      const ffRes = simulateFastForwardAuction({
+        teams: activeTeams(record),
+        remainingPool: remaining,
+        unsoldPool: [...record.state.unsoldPlayers],
+        settings: record.state.settings,
+        roomCode: record.state.code,
+        now,
+      });
 
-      for (const p of remaining) {
-        if (
-          activeTeams(record).every(
-            (t) => t.squad.length >= record.state.settings.minSquadSize
-          )
-        ) {
-          break;
-        }
-        simPlayer(p, false);
-      }
-      for (const p of fallbackPool) {
-        if (
-          activeTeams(record).every(
-            (t) => t.squad.length >= record.state.settings.minSquadSize
-          )
-        ) {
-          break;
-        }
-        simPlayer(p, true);
-      }
+      record.state.soldCount += ffRes.soldDelta;
+      record.state.unsoldCount += ffRes.unsoldDelta;
+      record.state.unsoldPlayers = ffRes.remainingUnsold;
 
       completeAuctionInternal(
         record,
-        "Host auto-completed remaining auction lots via AI Valuation Engine."
+        "Host auto-completed remaining auction lots with Role-Balanced AI Simulation."
       );
       break;
     }

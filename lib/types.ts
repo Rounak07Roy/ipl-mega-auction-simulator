@@ -82,6 +82,8 @@ export interface RoomTeamState {
   managerName: string;
   socketId: string | null;
   connected: boolean;
+  /** Preserved when a human drops mid-auction and AI Auto-Pilot takes over, allowing seamless reconnect */
+  disconnectedOwner?: { socketId: string; managerName: string } | null;
   purseRemaining: number; // in Lakhs
   initialPurse: number; // in Lakhs
   rtmCardsRemaining: number;

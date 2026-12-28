@@ -30,6 +30,7 @@ import {
   evaluateAIRTMDecision,
   evaluateNextAIBid,
   selectOptimalPlayingXI,
+  simulateFastForwardAuction,
 } from "./ai-bidder";
 import {
   advanceDuelNextGame,
@@ -832,49 +833,24 @@ export function fastFinishLocal(rec: LocalSoloRecord, now = Date.now()) {
   for (let i = rec.state.currentPlayerIndex + 1; i < rec.pool.length; i++) {
     remaining.push(rec.pool[i]);
   }
-  const fallbackPool = [...rec.state.unsoldPlayers];
 
-  const simPlayer = (player: Player, allowDiscount: boolean) => {
-    const vals: { teamId: TeamId; val: number }[] = [];
-    for (const team of Object.values(rec.state.teams)) {
-      const eff = allowDiscount
-        ? { ...player, basePrice: Math.min(player.basePrice, 30) }
-        : player;
-      const elig = checkBidEligibility(team, eff, 0, null, rec.state.settings);
-      if (!elig.allowed) continue;
-      let val = computeAIValuationLakhs(team, eff, rec.state.settings, rec.state.code);
-      if (allowDiscount && team.squad.length < rec.state.settings.minSquadSize) {
-        val = Math.max(val, eff.basePrice);
-      }
-      if (val >= eff.basePrice) vals.push({ teamId: team.teamId, val });
-    }
-    if (vals.length === 0) {
-      rec.state.unsoldCount++;
-      if (!allowDiscount) fallbackPool.push(player);
-      return;
-    }
-    vals.sort((a, b) => b.val - a.val);
-    const win = vals[0];
-    const run = vals[1];
-    const baseP = allowDiscount ? Math.min(player.basePrice, 30) : player.basePrice;
-    const price = run ? Math.min(win.val, Math.max(baseP, run.val + 25)) : baseP;
-    const team = rec.state.teams[win.teamId];
-    team.squad.push({ ...player, soldPrice: price, boughtBy: win.teamId, soldAtTimestamp: now });
-    team.purseRemaining -= price;
-    if (player.isOverseas) team.overseasCount++;
-    rec.state.soldCount++;
-  };
+  const ffRes = simulateFastForwardAuction({
+    teams: Object.values(rec.state.teams).filter((t) => t.controllerType !== "unclaimed"),
+    remainingPool: remaining,
+    unsoldPool: [...rec.state.unsoldPlayers],
+    settings: rec.state.settings,
+    roomCode: rec.state.code,
+    now,
+  });
 
-  for (const p of remaining) {
-    if (Object.values(rec.state.teams).every((t) => t.squad.length >= rec.state.settings.minSquadSize)) break;
-    simPlayer(p, false);
-  }
-  for (const p of fallbackPool) {
-    if (Object.values(rec.state.teams).every((t) => t.squad.length >= rec.state.settings.minSquadSize)) break;
-    simPlayer(p, true);
-  }
+  rec.state.soldCount += ffRes.soldDelta;
+  rec.state.unsoldCount += ffRes.unsoldDelta;
+  rec.state.unsoldPlayers = ffRes.remainingUnsold;
 
-  completeLocal(rec, "Auto-completed remaining auction lots via AI Valuation Engine.");
+  completeLocal(
+    rec,
+    "Auto-completed remaining auction lots with Role-Balanced AI Simulation."
+  );
   saveLocalSoloRecord(rec);
 }
 

@@ -20,6 +20,8 @@ export interface HotRoomData {
   recentReactions: ReactionEvent[];
   /** Map of clientId -> unique managerName for every human who joined this room */
   participants: Record<string, string>;
+  /** Map of clientId -> last heartbeat timestamp (ms) for seamless disconnect AI takeover */
+  clientHeartbeats?: Record<string, number>;
 }
 
 export interface ServerlessRoomRecord extends HotRoomData {

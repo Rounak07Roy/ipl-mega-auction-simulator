@@ -14,12 +14,19 @@ import {
 
 interface RoleTargets {
   wk: number;
+  wkMax: number;
   opener: number;
+  openerMax: number;
   middleTop: number;
   finisher: number;
+  battersMax: number;
   allRounder: number;
+  allRounderMax: number;
   pace: number;
+  paceMax: number;
   spin: number;
+  spinMax: number;
+  bowlersMax: number;
 }
 
 const FRANCHISE_PERSONALITY: Record<
@@ -33,38 +40,71 @@ const FRANCHISE_PERSONALITY: Record<
     youthBias: number;
   }
 > = {
-  CSK: { aggression: 0.96, spinBias: 1.15, paceBias: 0.98, battingBias: 1.02, legacyBias: 1.12, youthBias: 0.96 },
-  MI: { aggression: 1.08, spinBias: 0.98, paceBias: 1.14, battingBias: 1.08, legacyBias: 1.06, youthBias: 1.08 },
-  RCB: { aggression: 1.12, spinBias: 0.95, paceBias: 1.04, battingBias: 1.15, legacyBias: 1.08, youthBias: 1.02 },
-  KKR: { aggression: 1.05, spinBias: 1.16, paceBias: 1.02, battingBias: 1.05, legacyBias: 1.0, youthBias: 1.06 },
-  SRH: { aggression: 1.1, spinBias: 0.96, paceBias: 1.1, battingBias: 1.14, legacyBias: 0.98, youthBias: 1.05 },
-  RR: { aggression: 1.0, spinBias: 1.08, paceBias: 1.05, battingBias: 1.04, legacyBias: 0.97, youthBias: 1.14 },
-  DC: { aggression: 1.04, spinBias: 1.05, paceBias: 1.04, battingBias: 1.04, legacyBias: 0.98, youthBias: 1.1 },
-  PBKS: { aggression: 1.14, spinBias: 0.96, paceBias: 1.08, battingBias: 1.08, legacyBias: 1.0, youthBias: 1.06 },
-  LSG: { aggression: 1.02, spinBias: 1.06, paceBias: 1.08, battingBias: 1.02, legacyBias: 1.01, youthBias: 1.04 },
-  GT: { aggression: 1.0, spinBias: 1.08, paceBias: 1.12, battingBias: 1.02, legacyBias: 1.02, youthBias: 1.06 },
+  CSK: { aggression: 0.96, spinBias: 1.12, paceBias: 0.98, battingBias: 1.02, legacyBias: 1.08, youthBias: 0.97 },
+  MI: { aggression: 1.05, spinBias: 0.98, paceBias: 1.1, battingBias: 1.05, legacyBias: 1.04, youthBias: 1.06 },
+  RCB: { aggression: 1.07, spinBias: 0.96, paceBias: 1.03, battingBias: 1.09, legacyBias: 1.05, youthBias: 1.02 },
+  KKR: { aggression: 1.03, spinBias: 1.12, paceBias: 1.01, battingBias: 1.03, legacyBias: 1.0, youthBias: 1.05 },
+  SRH: { aggression: 1.06, spinBias: 0.97, paceBias: 1.08, battingBias: 1.08, legacyBias: 0.99, youthBias: 1.04 },
+  RR: { aggression: 1.0, spinBias: 1.06, paceBias: 1.04, battingBias: 1.03, legacyBias: 0.98, youthBias: 1.1 },
+  DC: { aggression: 1.02, spinBias: 1.04, paceBias: 1.04, battingBias: 1.03, legacyBias: 0.99, youthBias: 1.07 },
+  PBKS: { aggression: 1.08, spinBias: 0.97, paceBias: 1.06, battingBias: 1.05, legacyBias: 1.0, youthBias: 1.05 },
+  LSG: { aggression: 1.01, spinBias: 1.05, paceBias: 1.06, battingBias: 1.02, legacyBias: 1.01, youthBias: 1.03 },
+  GT: { aggression: 1.0, spinBias: 1.06, paceBias: 1.09, battingBias: 1.02, legacyBias: 1.02, youthBias: 1.05 },
 };
 
 function getRoleTargets(settings: RoomSettings): RoleTargets {
   if (settings.squadMode === "quick11") {
     return {
       wk: 1,
+      wkMax: 2,
       opener: 2,
+      openerMax: 2,
       middleTop: 2,
       finisher: 1,
+      battersMax: 4,
       allRounder: 2,
+      allRounderMax: 3,
       pace: 3,
+      paceMax: 4,
       spin: 2,
+      spinMax: 3,
+      bowlersMax: 5,
     };
   }
+  if (settings.auctionMode === "duel2") {
+    return {
+      wk: 2,
+      wkMax: 2,
+      opener: 2,
+      openerMax: 3,
+      middleTop: 3,
+      finisher: 2,
+      battersMax: 5,
+      allRounder: 3,
+      allRounderMax: 5,
+      pace: 4,
+      paceMax: 5,
+      spin: 2,
+      spinMax: 3,
+      bowlersMax: 7,
+    };
+  }
+  // Standard 18–25 IPL Mega Auction squad targets & strict anti-hoarding caps
   return {
     wk: 2,
+    wkMax: 3,
     opener: 3,
+    openerMax: 4,
     middleTop: 4,
-    finisher: 3,
+    finisher: 2,
+    battersMax: 7,
     allRounder: 4,
+    allRounderMax: 6,
     pace: 5,
+    paceMax: 6,
     spin: 3,
+    spinMax: 4,
+    bowlersMax: 9,
   };
 }
 
@@ -207,69 +247,147 @@ export function computeAIValuationLakhs(
     fairValue *= personality.battingBias;
   }
 
-  // 6. Squad-Aware Need Multiplier
-  let needMultiplier = 1.0;
+  // 6. Strict Anti-Hoarding Role Hard Caps + Mandatory Slot Reservation
+  // Never hoard 4+ WKs, 7+ pacers, 5+ spinners, 8+ pure batters, or 10+ bowlers!
+  if (player.role === "Wicketkeeper" && comp.wk >= targets.wkMax) return 0;
+  if (player.role === "Fast Bowler" && (comp.pace >= targets.paceMax || comp.bowlers >= targets.bowlersMax)) {
+    return 0;
+  }
+  if (player.role === "Spinner" && (comp.spin >= targets.spinMax || comp.bowlers >= targets.bowlersMax)) {
+    return 0;
+  }
+  if (player.role === "All-Rounder" && comp.allRounder >= targets.allRounderMax) return 0;
+  if (player.role === "Batter" && comp.batters >= targets.battersMax) return 0;
 
-  if (player.role === "Wicketkeeper") {
-    if (comp.wk === 0) needMultiplier += 0.34;
-    else if (comp.wk < targets.wk) needMultiplier += 0.1;
-    else needMultiplier -= 0.42;
-  } else if (player.role === "Fast Bowler") {
-    if (comp.pace < 2) needMultiplier += 0.3;
-    else if (comp.pace < targets.pace) needMultiplier += 0.12;
-    else needMultiplier -= 0.35;
-  } else if (player.role === "Spinner") {
-    if (comp.spin === 0) needMultiplier += 0.28;
-    else if (comp.spin < targets.spin) needMultiplier += 0.1;
-    else needMultiplier -= 0.38;
-  } else if (player.role === "All-Rounder") {
-    if (comp.allRounder < 2) needMultiplier += 0.26;
-    else if (comp.allRounder < targets.allRounder) needMultiplier += 0.12;
-    else needMultiplier -= 0.28;
-  } else if (player.role === "Batter") {
-    if (player.battingOrderHint === "opener") {
-      if (comp.opener < 2) needMultiplier += 0.26;
-      else if (comp.opener < targets.opener) needMultiplier += 0.08;
-      else needMultiplier -= 0.3;
-    } else if (player.battingOrderHint === "finisher") {
-      if (comp.finisher < 1) needMultiplier += 0.25;
-      else if (comp.finisher < targets.finisher) needMultiplier += 0.1;
-      else needMultiplier -= 0.25;
-    } else {
-      if (comp.middleTop < 2) needMultiplier += 0.22;
-      else if (comp.middleTop < targets.middleTop) needMultiplier += 0.08;
-      else needMultiplier -= 0.28;
+  // Check mandatory core role deficits so late slots are reserved for missing positions
+  const needWK = comp.wk < 1 ? 1 : 0;
+  const needOpeners = Math.max(0, 2 - comp.opener);
+  const needBatCore = Math.max(0, 4 - (comp.batters + comp.wk));
+  const needAR = Math.max(0, 2 - comp.allRounder);
+  const needPace = Math.max(0, 3 - comp.pace);
+  const needSpin = Math.max(0, 2 - comp.spin);
+  const mandatoryMissing =
+    needWK + Math.max(needOpeners, needBatCore) + needAR + needPace + needSpin;
+
+  const fillsMandatory =
+    (player.role === "Wicketkeeper" && needWK > 0) ||
+    (player.battingOrderHint === "opener" && needOpeners > 0) ||
+    ((player.role === "Batter" || player.role === "Wicketkeeper") && needBatCore > 0) ||
+    (player.role === "All-Rounder" && needAR > 0) ||
+    (player.role === "Fast Bowler" && needPace > 0) ||
+    (player.role === "Spinner" && needSpin > 0);
+
+  const slotsLeftToMin = Math.max(0, settings.minSquadSize - team.squad.length);
+  const slotsLeftToMax = Math.max(0, settings.maxSquadSize - team.squad.length);
+
+  // If we're running low on remaining squad slots, ONLY buy roles we still desperately need
+  if (mandatoryMissing > 0 && slotsLeftToMin <= mandatoryMissing + 1 && !fillsMandatory) {
+    // Allow only if team already reached minSquadSize and has extra max slots
+    if (team.squad.length < settings.minSquadSize || slotsLeftToMax <= mandatoryMissing) {
+      return 0;
     }
   }
 
-  // Desperation boost if team is far behind on squad size late in the auction
-  const slotsLeftToMin = Math.max(0, settings.minSquadSize - team.squad.length);
-  if (slotsLeftToMin >= 6 && team.purseRemaining > slotsLeftToMin * 350) {
-    needMultiplier += 0.12;
+  // 7. Dynamic Positional Need Multiplier (sharply tapers once role targets are met)
+  let needMultiplier = 1.0;
+
+  if (player.role === "Wicketkeeper") {
+    if (comp.wk === 0) needMultiplier += 0.42;
+    else if (comp.wk === 1) needMultiplier += 0.1;
+    else needMultiplier -= 0.58; // 2 WKs already -> stop bidding aggressively!
+  } else if (player.role === "Fast Bowler") {
+    if (comp.pace < 2) needMultiplier += 0.36;
+    else if (comp.pace < 4) needMultiplier += 0.14;
+    else if (comp.pace < targets.pace) needMultiplier -= 0.08;
+    else needMultiplier -= 0.52;
+  } else if (player.role === "Spinner") {
+    if (comp.spin === 0) needMultiplier += 0.36;
+    else if (comp.spin < 2) needMultiplier += 0.16;
+    else if (comp.spin < targets.spin) needMultiplier -= 0.05;
+    else needMultiplier -= 0.55;
+  } else if (player.role === "All-Rounder") {
+    if (comp.allRounder < 2) needMultiplier += 0.32;
+    else if (comp.allRounder < targets.allRounder) needMultiplier += 0.1;
+    else needMultiplier -= 0.48;
+  } else if (player.role === "Batter") {
+    if (player.battingOrderHint === "opener") {
+      if (comp.opener < 2) needMultiplier += 0.34;
+      else if (comp.opener === 2) needMultiplier += 0.02;
+      else if (comp.opener >= targets.opener) needMultiplier -= 0.58; // Stop chasing openers after 2-3!
+    } else if (player.battingOrderHint === "finisher") {
+      if (comp.finisher < 1) needMultiplier += 0.3;
+      else if (comp.finisher < targets.finisher) needMultiplier += 0.1;
+      else needMultiplier -= 0.45;
+    } else {
+      if (comp.middleTop < 2) needMultiplier += 0.28;
+      else if (comp.middleTop < targets.middleTop) needMultiplier += 0.06;
+      else needMultiplier -= 0.45;
+    }
+    if (comp.batters >= 5) needMultiplier -= 0.22;
   }
 
-  fairValue *= Math.max(0.4, needMultiplier);
+  // Soft balance brake: if team is heavy on bowlers vs batters (or vice versa), tilt strongly to fix it
+  const batUnit = comp.batters + comp.wk;
+  if ((player.role === "Fast Bowler" || player.role === "Spinner") && comp.bowlers >= batUnit + 2) {
+    needMultiplier -= 0.32;
+  }
+  if ((player.role === "Batter" || player.role === "Wicketkeeper") && batUnit >= comp.bowlers + 2) {
+    needMultiplier -= 0.3;
+  }
 
-  // 7. Team-specific hidden variance per room+player so bidding wars happen naturally
+  // Desperation boost if team is behind on squad size with plenty of purse
+  if (slotsLeftToMin >= 6 && team.purseRemaining > slotsLeftToMin * 450 && fillsMandatory) {
+    needMultiplier += 0.14;
+  }
+
+  fairValue *= Math.max(0.28, needMultiplier);
+
+  // 8. Team-specific hidden variance per room+player so bidding wars happen naturally
   const u = seededUnit(`${roomCode}:${team.teamId}:${player.id}`);
-  const variance = 0.78 + u * 0.46; // 0.78x to 1.24x
+  const variance = 0.8 + u * 0.42; // 0.80x to 1.22x
   fairValue *= variance * personality.aggression * purseScale;
 
-  // 8. Budget Discipline Cap
+  // 9. Realistic Purse Pacing (scales max valuation cleanly with remainingPurse / remainingSlots!)
+  // Prevents blowing 70% of budget in the Marquee set so late rounds stay competitive.
   const maxAffordable = getMaxAffordableBid(team, settings);
   const remainingSlots = Math.max(1, settings.minSquadSize - team.squad.length);
   const avgPerSlot = team.purseRemaining / remainingSlots;
+  const bigSplashCount = team.squad.filter((p) => p.soldPrice >= 1000).length;
 
-  // Don't blow >32% of remaining purse on a single non-elite player when many slots remain
-  let disciplineCap = maxAffordable;
-  if (remainingSlots >= 8 && quality < 91) {
-    disciplineCap = Math.min(disciplineCap, Math.max(player.basePrice, avgPerSlot * 2.6));
-  } else if (remainingSlots >= 4 && quality < 86) {
-    disciplineCap = Math.min(disciplineCap, Math.max(player.basePrice, avgPerSlot * 2.1));
+  // Conserve purse after 2 marquee ₹10Cr+ splashes while many slots remain
+  if (bigSplashCount >= 2 && remainingSlots >= 10) {
+    fairValue *= 0.82;
+  } else if (bigSplashCount >= 3 && remainingSlots >= 7) {
+    fairValue *= 0.72;
   }
 
-  // Never allow going below basePrice if team genuinely wants them at base
-  const capped = Math.min(fairValue, disciplineCap, maxAffordable);
+  // Dynamic per-slot multiplier scaled strictly by player tier & remaining slots
+  let pacingCap = maxAffordable;
+  if (remainingSlots >= 10) {
+    if (quality >= 93) {
+      // Even generational superstars capped at ~22% of initial purse or 3.1x avgPerSlot
+      pacingCap = Math.min(pacingCap, settings.purseLakhs * 0.22, avgPerSlot * 3.15);
+    } else if (quality >= 88) {
+      pacingCap = Math.min(pacingCap, avgPerSlot * 2.35);
+    } else if (quality >= 83) {
+      pacingCap = Math.min(pacingCap, avgPerSlot * 1.75);
+    } else {
+      pacingCap = Math.min(pacingCap, Math.max(player.basePrice, avgPerSlot * 1.15));
+    }
+  } else if (remainingSlots >= 5) {
+    if (quality >= 91) {
+      pacingCap = Math.min(pacingCap, avgPerSlot * 2.75);
+    } else if (quality >= 85) {
+      pacingCap = Math.min(pacingCap, avgPerSlot * 2.0);
+    } else {
+      pacingCap = Math.min(pacingCap, Math.max(player.basePrice, avgPerSlot * 1.35));
+    }
+  } else if (team.squad.length >= settings.minSquadSize) {
+    // Already met min squad size — only spend surplus purse selectively on upgrades/needs
+    pacingCap = Math.min(pacingCap, Math.max(player.basePrice, team.purseRemaining * 0.45));
+  }
+
+  const capped = Math.min(fairValue, pacingCap, maxAffordable);
 
   // Round to nearest 5L
   return Math.floor(capped / 5) * 5;
@@ -565,4 +683,199 @@ export function evaluateAIRTMCounterRaise(
   const target = Math.floor((currentPriceLakhs + raise) / 25) * 25;
   if (target <= currentPriceLakhs || target > maxAffordable) return null;
   return target;
+}
+
+/**
+ * Realistic Role-Balanced Fast-Forward Auction Simulator:
+ * 1) Interleaves remaining players across all 5 roles (sorted by quality) so teams NEVER
+ *    spend their whole purse on Batters before Bowlers appear (or vice versa).
+ * 2) Runs authentic second-price bidding using role hard caps & purse pacing.
+ * 3) Runs a Role Gap-Fill pass so every single franchise guarantees balanced WKs, Openers,
+ *    Batters, All-Rounders, Fast Bowlers, and Spinners.
+ * 4) Completes every team up to minSquadSize (18) cleanly within purse & overseas caps.
+ */
+export function simulateFastForwardAuction(params: {
+  teams: RoomTeamState[];
+  remainingPool: Player[];
+  unsoldPool: Player[];
+  settings: RoomSettings;
+  roomCode: string;
+  now: number;
+}): { soldDelta: number; unsoldDelta: number; remainingUnsold: Player[] } {
+  const { teams, settings, roomCode, now } = params;
+  const targets = getRoleTargets(settings);
+  let soldDelta = 0;
+  let unsoldDelta = 0;
+
+  // Helper: Interleave players round-robin by role (highest quality first within each role)
+  const qualityOf = (p: Player) =>
+    p.recentFormRating * 0.6 +
+    p.iplLegacyRating * 0.4 +
+    (p.auctionSet === "Marquee" ? 5 : 0);
+
+  const buckets: Record<Player["role"], Player[]> = {
+    Batter: [],
+    Wicketkeeper: [],
+    "All-Rounder": [],
+    "Fast Bowler": [],
+    Spinner: [],
+  };
+  for (const p of params.remainingPool) {
+    buckets[p.role].push(p);
+  }
+  for (const role of Object.keys(buckets) as Player["role"][]) {
+    buckets[role].sort((a, b) => qualityOf(b) - qualityOf(a));
+  }
+
+  // Weighted interleave order matching realistic IPL squad ratios
+  const pattern: Player["role"][] = [
+    "Batter",
+    "Fast Bowler",
+    "All-Rounder",
+    "Wicketkeeper",
+    "Spinner",
+    "Batter",
+    "Fast Bowler",
+    "All-Rounder",
+  ];
+  const interleaved: Player[] = [];
+  let hasMore = true;
+  while (hasMore) {
+    hasMore = false;
+    for (const role of pattern) {
+      const next = buckets[role].shift();
+      if (next) {
+        interleaved.push(next);
+        hasMore = true;
+      }
+    }
+  }
+
+  const unsoldAfterPass1: Player[] = [...params.unsoldPool];
+  const soldIds = new Set<string>();
+  for (const t of teams) {
+    for (const bp of t.squad) soldIds.add(bp.id);
+  }
+
+  const awardPlayer = (team: RoomTeamState, player: Player, price: number) => {
+    const cleanPrice = Math.max(20, Math.round(price / 5) * 5);
+    team.squad.push({
+      ...player,
+      soldPrice: cleanPrice,
+      boughtBy: team.teamId,
+      soldAtTimestamp: now,
+    });
+    team.purseRemaining -= cleanPrice;
+    if (player.isOverseas) team.overseasCount++;
+    soldIds.add(player.id);
+    soldDelta++;
+  };
+
+  // PASS 1: Competitive Role-Balanced Interleaved Auction
+  const targetPass1Size = Math.min(settings.maxSquadSize, settings.minSquadSize + 1);
+  for (const player of interleaved) {
+    if (soldIds.has(player.id)) continue;
+    if (teams.every((t) => t.squad.length >= targetPass1Size)) break;
+
+    const bids: { team: RoomTeamState; val: number }[] = [];
+    for (const team of teams) {
+      if (team.squad.length >= targetPass1Size) continue;
+      const elig = checkBidEligibility(team, player, 0, null, settings);
+      if (!elig.allowed) continue;
+      const val = computeAIValuationLakhs(team, player, settings, roomCode);
+      if (val >= player.basePrice) {
+        bids.push({ team, val });
+      }
+    }
+
+    if (bids.length === 0) {
+      unsoldDelta++;
+      unsoldAfterPass1.push(player);
+      continue;
+    }
+
+    bids.sort((a, b) => b.val - a.val);
+    const win = bids[0];
+    const runner = bids[1];
+    const price = runner
+      ? Math.min(win.val, Math.max(player.basePrice, runner.val + 25))
+      : player.basePrice;
+    awardPlayer(win.team, player, price);
+  }
+
+  // PASS 2: Mandatory Role Deficit Fill (Guarantees every team has WKs, Batters, ARs, Pace, Spin!)
+  const poolForFill = [
+    ...interleaved.filter((p) => !soldIds.has(p.id)),
+    ...unsoldAfterPass1.filter((p) => !soldIds.has(p.id)),
+  ].sort((a, b) => qualityOf(b) - qualityOf(a));
+
+  const getRoleDeficitPriority = (team: RoomTeamState, player: Player): number => {
+    const comp = analyzeSquadComposition(team.squad);
+    if (player.role === "Wicketkeeper" && comp.wk < 1) return 100;
+    if (player.role === "Fast Bowler" && comp.pace < 3) return 90 - comp.pace * 10;
+    if (player.role === "Spinner" && comp.spin < 2) return 88 - comp.spin * 15;
+    if (player.role === "All-Rounder" && comp.allRounder < 2) return 85 - comp.allRounder * 12;
+    if (player.battingOrderHint === "opener" && comp.opener < 2) return 82 - comp.opener * 12;
+    if (player.role === "Batter" && comp.batters + comp.wk < 5) return 75;
+    if (player.role === "Wicketkeeper" && comp.wk < targets.wk) return 55;
+    if (player.role === "Fast Bowler" && comp.pace < targets.pace) return 50;
+    if (player.role === "Spinner" && comp.spin < targets.spin) return 48;
+    if (player.role === "All-Rounder" && comp.allRounder < targets.allRounder) return 45;
+    if (player.role === "Batter" && comp.batters < targets.battersMax - 1) return 42;
+    return 0;
+  };
+
+  for (const player of poolForFill) {
+    if (soldIds.has(player.id)) continue;
+    const needing = teams
+      .filter((t) => t.squad.length < settings.minSquadSize)
+      .map((team) => {
+        const discounted = { ...player, basePrice: Math.min(player.basePrice, 50) };
+        const elig = checkBidEligibility(team, discounted, 0, null, settings);
+        if (!elig.allowed) return null;
+        const prio = getRoleDeficitPriority(team, player);
+        if (prio <= 0) return null;
+        return { team, prio, discounted };
+      })
+      .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+    if (needing.length === 0) continue;
+    needing.sort((a, b) => b.prio - a.prio || b.team.purseRemaining - a.team.purseRemaining);
+    const chosen = needing[0];
+    const fairVal = computeAIValuationLakhs(chosen.team, chosen.discounted, settings, roomCode);
+    const price = Math.max(
+      chosen.discounted.basePrice,
+      Math.min(getMaxAffordableBid(chosen.team, settings), Math.max(chosen.discounted.basePrice, Math.round(fairVal * 0.75)))
+    );
+    awardPlayer(chosen.team, player, price);
+  }
+
+  // PASS 3: Final Squad-Minimum Guarantee (fills any remaining slot to minSquadSize respecting caps)
+  for (const player of poolForFill) {
+    if (soldIds.has(player.id)) continue;
+    const underMin = teams
+      .filter((t) => t.squad.length < settings.minSquadSize)
+      .sort((a, b) => a.squad.length - b.squad.length);
+    if (underMin.length === 0) break;
+
+    const cheap = { ...player, basePrice: Math.min(player.basePrice, 30) };
+    // Prefer team with fewest players of this role
+    let bestTeam: RoomTeamState | null = null;
+    let bestRoleCount = 999;
+    for (const team of underMin) {
+      const elig = checkBidEligibility(team, cheap, 0, null, settings);
+      if (!elig.allowed) continue;
+      const roleCount = team.squad.filter((p) => p.role === player.role).length;
+      if (roleCount < bestRoleCount) {
+        bestRoleCount = roleCount;
+        bestTeam = team;
+      }
+    }
+    if (bestTeam) {
+      awardPlayer(bestTeam, player, cheap.basePrice);
+    }
+  }
+
+  const remainingUnsold = poolForFill.filter((p) => !soldIds.has(p.id));
+  return { soldDelta, unsoldDelta, remainingUnsold };
 }
