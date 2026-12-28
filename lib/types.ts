@@ -98,12 +98,12 @@ export interface RoomSettings {
   purseLakhs: number; // default 12000 (₹120 Cr)
   rtmCardsPerTeam: number; // 0 to 3 (default 2)
   squadMode: "standard" | "quick11";
-  /** full10 = all 10 franchises (231 pool), duel2 = 2-player head-to-head elite 55 pool */
-  auctionMode?: "full10" | "duel2";
+  /** full10 = 10 teams (231 pool), duel2 = 2-team 55-star auction, custom_series = pick custom XI & retentions -> direct series */
+  auctionMode?: "full10" | "duel2" | "custom_series";
   /** Default 1v1 match series format when playing with a friend */
-  seriesFormat?: "single" | "bo3";
-  minSquadSize: number; // 18 for standard, 15 for duel2
-  maxSquadSize: number; // 25 for standard, 18 for duel2
+  seriesFormat?: "single" | "bo3" | "bo5";
+  minSquadSize: number; // 18 for standard, 15 for duel2, 11 for custom_series
+  maxSquadSize: number; // 25 for standard, 18 for duel2, 15 for custom_series
   maxOverseas: number; // default 8
 }
 
@@ -135,7 +135,7 @@ export interface ReactionEvent {
   timestamp: number;
 }
 
-export type AuctionPhase = "lobby" | "live" | "paused" | "completed";
+export type AuctionPhase = "lobby" | "custom_builder" | "live" | "paused" | "completed";
 
 export type RTMStage =
   | "awaiting_rtm_decision"
@@ -185,9 +185,9 @@ export interface LiveDuelState {
   id: string;
   teamA: TeamId;
   teamB: TeamId;
-  format: "single" | "bo3";
-  targetWins: 1 | 2;
-  gameNumber: number; // 1, 2, or 3
+  format: "single" | "bo3" | "bo5";
+  targetWins: 1 | 2 | 3;
+  gameNumber: number; // 1..5
   winsA: number;
   winsB: number;
   pitchCondition: PitchCondition;
@@ -204,6 +204,27 @@ export interface LiveDuelState {
   updatedAt: number;
 }
 
+export interface CustomPlayerLock {
+  playerId: string;
+  playerName: string;
+  teamId: TeamId;
+  managerName: string;
+  lockedAt: number;
+}
+
+export interface CustomBuilderState {
+  seriesFormat: "single" | "bo3" | "bo5";
+  pitchCondition: PitchCondition;
+  /** Exact chronological order in which franchises locked in their Custom Squad */
+  lockedOrder: TeamId[];
+  /** First-locked-wins ownership map: playerId -> lock metadata */
+  lockedPlayersById: Record<string, CustomPlayerLock>;
+  /** Teams that have finalized their Custom XI & Retentions squad */
+  lockedTeams: Partial<Record<TeamId, { lockedAt: number; squadSize: number }>>;
+  /** User-created custom players added in this room */
+  customPlayers: Player[];
+}
+
 export interface FriendRequest {
   fromCode: string;
   fromName: string;
@@ -217,8 +238,8 @@ export interface FriendChallenge {
   toCode: string;
   toName: string;
   roomCode: string;
-  auctionMode: "full10" | "duel2";
-  seriesFormat: "single" | "bo3";
+  auctionMode: "full10" | "duel2" | "custom_series";
+  seriesFormat: "single" | "bo3" | "bo5";
   createdAt: number;
 }
 
@@ -267,8 +288,10 @@ export interface RoomState {
   playingXIs: Partial<Record<TeamId, PlayingXIConfig>>;
   /** Latest simulated 1v1 match synced across all humans in the room */
   latestMatch?: MatchResult | null;
-  /** Interactive online 1v1 showdown state (Secret XI Lock-In + Live Toss + Best-of-3) */
+  /** Interactive online 1v1 showdown state (Secret XI Lock-In + Live Toss + Best-of-3/5) */
   liveDuel?: LiveDuelState | null;
+  /** Custom XI & Retentions Series builder state (when auctionMode === "custom_series") */
+  customBuilder?: CustomBuilderState | null;
   /** Optional Friend Codes linked to teams in this room for H2H tracking */
   teamFriendCodes?: Partial<Record<TeamId, string>>;
   canUnlockPostAuction: boolean;

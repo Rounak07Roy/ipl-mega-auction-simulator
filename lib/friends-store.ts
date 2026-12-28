@@ -264,8 +264,8 @@ export async function sendFriendChallenge(params: {
   myName: string;
   targetRawCode: string;
   roomCode: string;
-  auctionMode: "full10" | "duel2";
-  seriesFormat: "single" | "bo3";
+  auctionMode: "full10" | "duel2" | "custom_series";
+  seriesFormat: "single" | "bo3" | "bo5";
 }): Promise<{ ok: boolean; challenge?: FriendChallenge; error?: string }> {
   const me = await getOrCreateFriendProfile(params.clientId, params.myName);
   const targetCode = normalizeCode(params.targetRawCode);

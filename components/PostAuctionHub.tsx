@@ -61,13 +61,13 @@ interface PostAuctionHubProps {
   onDuelStart: (
     teamA: TeamId,
     teamB: TeamId,
-    format: "single" | "bo3",
+    format: "single" | "bo3" | "bo5",
     pitchCondition: PitchCondition
   ) => void;
   onDuelLockXI: (config: PlayingXIConfig) => void;
   onDuelTossCall: (decision: "bat" | "bowl") => void;
   onDuelNextGame: (nextPitch?: PitchCondition) => void;
-  onDuelRematch: (format?: "single" | "bo3", pitch?: PitchCondition) => void;
+  onDuelRematch: (format?: "single" | "bo3" | "bo5", pitch?: PitchCondition) => void;
   onDuelReset: () => void;
   onSendChat: (text: string) => void;
   onSendReaction: (emoji: string) => void;
@@ -89,7 +89,9 @@ export function PostAuctionHub({
   onSendReaction,
 }: PostAuctionHubProps) {
   const isHost = room.hostSocketId === mySocketId;
-  const [activeTab, setActiveTab] = useState<"xi" | "1v1" | "tournament" | "grades">("xi");
+  const [activeTab, setActiveTab] = useState<"xi" | "1v1" | "tournament" | "grades">(
+    room.liveDuel ? "1v1" : "xi"
+  );
   const reportCard = useMemo(() => generateAuctionReportCard(room), [room]);
 
   const activeTeamIds = useMemo(() => {

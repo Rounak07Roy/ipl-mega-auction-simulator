@@ -5,6 +5,7 @@ import Link from "next/link";
 import { AlertCircle, ArrowLeft, Gavel, Loader2, Users } from "lucide-react";
 import {
   PitchCondition,
+  Player,
   PlayingXIConfig,
   ReactionEvent,
   RoomState,
@@ -14,11 +15,14 @@ import { getClientId } from "@/lib/client-id";
 import { getNextBidAmount } from "@/lib/auction-utils";
 import {
   addLocalChat,
+  addLocalCustomPlayer,
   applyLocalBid,
   callLocalDuelToss,
   fastFinishLocal,
+  fillLocalAIRival,
   loadLocalSoloRecord,
   LocalSoloRecord,
+  lockLocalCustomSquad,
   lockLocalDuelXI,
   nextLocalDuelGame,
   passLocalLot,
@@ -31,10 +35,12 @@ import {
   submitLocalRTMCounterRaise,
   tickLocalSoloRoom,
   toggleLocalPause,
+  unlockLocalCustomSquad,
 } from "@/lib/solo-local-engine";
 import { PreAuctionLobby } from "@/components/PreAuctionLobby";
 import { AuctionWarRoom } from "@/components/AuctionWarRoom";
 import { PostAuctionHub } from "@/components/PostAuctionHub";
+import { CustomSeriesBuilder } from "@/components/CustomSeriesBuilder";
 
 export default function RoomPage({
   params,
@@ -519,7 +525,7 @@ export default function RoomPage({
     (
       teamA: TeamId,
       teamB: TeamId,
-      format: "single" | "bo3",
+      format: "single" | "bo3" | "bo5",
       pitchCondition: PitchCondition
     ) => {
       if (isLocalSolo) {
@@ -577,7 +583,7 @@ export default function RoomPage({
   );
 
   const handleDuelRematch = useCallback(
-    (format?: "single" | "bo3", pitch?: PitchCondition) => {
+    (format?: "single" | "bo3" | "bo5", pitch?: PitchCondition) => {
       if (isLocalSolo) {
         const rec = localRecordRef.current;
         if (!rec) return;
@@ -600,6 +606,73 @@ export default function RoomPage({
     }
     void sendAction("duelReset");
   }, [isLocalSolo, sendAction]);
+
+  const handleCustomAddPlayer = useCallback(
+    (player: Player) => {
+      if (isLocalSolo) {
+        const rec = localRecordRef.current;
+        if (!rec) return;
+        addLocalCustomPlayer(rec, player);
+        setRoom({ ...rec.state });
+        return;
+      }
+      void sendAction("customAddPlayer", { player });
+    },
+    [isLocalSolo, sendAction]
+  );
+
+  const handleCustomLockSquad = useCallback(
+    (params: {
+      teamId: TeamId;
+      squadPlayerIds: string[];
+      xiPlayerIds: string[];
+      captainId: string;
+      wicketkeeperId: string;
+      impactSubIds: string[];
+      seriesFormat: "single" | "bo3" | "bo5";
+      pitchCondition: PitchCondition;
+    }) => {
+      if (isLocalSolo) {
+        const rec = localRecordRef.current;
+        if (!rec) return;
+        const res = lockLocalCustomSquad(rec, params);
+        if (!res.ok && res.error) showToast(res.error);
+        else setRoom({ ...rec.state });
+        return;
+      }
+      void sendAction("customLockSquad", params);
+    },
+    [isLocalSolo, sendAction, showToast]
+  );
+
+  const handleCustomUnlockSquad = useCallback(
+    (teamId: TeamId) => {
+      if (isLocalSolo) {
+        const rec = localRecordRef.current;
+        if (!rec) return;
+        unlockLocalCustomSquad(rec, teamId);
+        setRoom({ ...rec.state });
+        return;
+      }
+      void sendAction("customUnlockSquad", { teamId });
+    },
+    [isLocalSolo, sendAction]
+  );
+
+  const handleCustomFillAIRival = useCallback(
+    (rivalTeamId: TeamId) => {
+      if (isLocalSolo) {
+        const rec = localRecordRef.current;
+        if (!rec) return;
+        const res = fillLocalAIRival(rec, rivalTeamId);
+        if (!res.ok && res.error) showToast(res.error);
+        else setRoom({ ...rec.state });
+        return;
+      }
+      void sendAction("customFillAIRival", { rivalTeamId });
+    },
+    [isLocalSolo, sendAction, showToast]
+  );
 
   const handleConfirmName = (e: React.FormEvent) => {
     e.preventDefault();
@@ -700,6 +773,21 @@ export default function RoomPage({
           playerName={playerName}
           onClaimTeam={(teamId) => sendAction("claimTeam", { teamId })}
           onStartAuction={() => sendAction("start")}
+          onSendChat={handleSendChat}
+          onSendReaction={handleSendReaction}
+        />
+      )}
+
+      {room.phase === "custom_builder" && (
+        <CustomSeriesBuilder
+          room={room}
+          mySocketId={clientId}
+          myTeamId={myTeamId}
+          onClaimTeam={(teamId) => sendAction("claimTeam", { teamId })}
+          onAddCustomPlayer={handleCustomAddPlayer}
+          onLockSquad={handleCustomLockSquad}
+          onUnlockSquad={handleCustomUnlockSquad}
+          onFillAIRival={handleCustomFillAIRival}
           onSendChat={handleSendChat}
           onSendReaction={handleSendReaction}
         />

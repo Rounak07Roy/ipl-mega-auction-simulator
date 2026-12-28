@@ -38,6 +38,12 @@ import {
   startLiveDuel,
   submitDuelTossDecision,
 } from "./duel-engine";
+import {
+  autoBuildAndLockAIRival,
+  createInitialCustomBuilder,
+  lockCustomSquad,
+  unlockCustomSquad,
+} from "./custom-series-engine";
 
 export interface LocalSoloRecord {
   state: RoomState;
@@ -891,7 +897,7 @@ export function startLocalDuel(
   rec: LocalSoloRecord,
   teamA: TeamId,
   teamB: TeamId,
-  format: "single" | "bo3",
+  format: "single" | "bo3" | "bo5",
   pitch: PitchCondition
 ) {
   rec.state.liveDuel = startLiveDuel(rec.state, teamA, teamB, format, pitch);
@@ -944,7 +950,7 @@ export function nextLocalDuelGame(
 
 export function rematchLocalDuel(
   rec: LocalSoloRecord,
-  format?: "single" | "bo3",
+  format?: "single" | "bo3" | "bo5",
   pitch?: PitchCondition
 ) {
   if (!rec.state.liveDuel) return;
@@ -964,4 +970,120 @@ export function resetLocalDuel(rec: LocalSoloRecord) {
   rec.state.liveDuel = null;
   rec.state.updatedAt = Date.now();
   saveLocalSoloRecord(rec);
+}
+
+export function createLocalCustomSeriesRoom(params: {
+  hostClientId: string;
+  hostName: string;
+  hostTeamId: TeamId;
+  seriesFormat?: "single" | "bo3" | "bo5";
+}): LocalSoloRecord {
+  const code = generateRoomCode();
+  const pool = buildShuffledPool();
+  const seriesFormat = params.seriesFormat || "bo3";
+  const settings: RoomSettings = {
+    roomName: `${params.hostTeamId} Custom XI Series`,
+    bidTimerSeconds: 10,
+    snipeProtection: false,
+    purseLakhs: 12000,
+    rtmCardsPerTeam: 0,
+    squadMode: "standard",
+    auctionMode: "custom_series",
+    seriesFormat,
+    minSquadSize: 11,
+    maxSquadSize: 15,
+    maxOverseas: 8,
+  };
+
+  const teams = {} as Record<TeamId, RoomTeamState>;
+  const safeHost = (params.hostName || "Captain").trim().slice(0, 24);
+  for (const id of TEAM_IDS) {
+    const isHuman = id === params.hostTeamId;
+    teams[id] = {
+      teamId: id,
+      controllerType: isHuman ? "human" : "unclaimed",
+      managerName: isHuman ? safeHost : "Open Slot",
+      socketId: isHuman ? params.hostClientId : null,
+      connected: isHuman,
+      purseRemaining: settings.purseLakhs,
+      initialPurse: settings.purseLakhs,
+      rtmCardsRemaining: 0,
+      squad: [],
+      overseasCount: 0,
+    };
+  }
+
+  const now = Date.now();
+  const state: RoomState = {
+    code,
+    hostSocketId: params.hostClientId,
+    hostName: safeHost,
+    settings,
+    phase: "custom_builder",
+    teams,
+    currentPlayerIndex: -1,
+    currentPlayer: null,
+    currentBid: 0,
+    highestBidder: null,
+    timerRemainingMs: 0,
+    timerTotalMs: 0,
+    rtmState: null,
+    bidHistory: [],
+    chatMessages: [],
+    upcomingQueue: [],
+    totalPlayersInPool: pool.length,
+    soldCount: 0,
+    unsoldCount: 0,
+    unsoldPlayers: [],
+    lastGavel: null,
+    playingXIs: {},
+    liveDuel: null,
+    customBuilder: createInitialCustomBuilder(seriesFormat, "dew"),
+    canUnlockPostAuction: false,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  const rec: LocalSoloRecord = {
+    state,
+    pool,
+    acceleratedRoundUsed: false,
+    bidDeadlineAt: null,
+    gavelEndsAt: null,
+    rtmDeadlineAt: null,
+    nextAIBidAt: null,
+    nextAIBidTeamId: null,
+    nextAIRTMAt: null,
+  };
+  saveLocalSoloRecord(rec);
+  return rec;
+}
+
+export function addLocalCustomPlayer(rec: LocalSoloRecord, player: Player) {
+  if (!rec.state.customBuilder) return;
+  rec.state.customBuilder.customPlayers.push({
+    ...player,
+    id: `custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+  });
+  saveLocalSoloRecord(rec);
+}
+
+export function lockLocalCustomSquad(
+  rec: LocalSoloRecord,
+  params: Parameters<typeof lockCustomSquad>[2]
+) {
+  const res = lockCustomSquad(rec.state, rec.pool, params, Date.now());
+  if (res.ok) saveLocalSoloRecord(rec);
+  return res;
+}
+
+export function unlockLocalCustomSquad(rec: LocalSoloRecord, teamId: TeamId) {
+  unlockCustomSquad(rec.state, teamId);
+  saveLocalSoloRecord(rec);
+}
+
+export function fillLocalAIRival(rec: LocalSoloRecord, rivalTeamId: TeamId) {
+  const res = autoBuildAndLockAIRival(rec.state, rec.pool, rivalTeamId, Date.now());
+  if (res.ok) saveLocalSoloRecord(rec);
+  return res;
 }

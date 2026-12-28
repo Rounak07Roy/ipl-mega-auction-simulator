@@ -34,10 +34,11 @@ function finalizeDuelMatch(
     state.playingXIs[duel.teamB] ||
     selectOptimalPlayingXI(duel.teamB, squadB);
 
+  const totalGames = duel.format === "bo5" ? 5 : duel.format === "bo3" ? 3 : 1;
   const label =
-    duel.format === "bo3"
-      ? `1v1 Series — Game ${duel.gameNumber} of 3`
-      : "Live Online 1v1 Showdown";
+    duel.format === "single"
+      ? "Live Online 1v1 Showdown"
+      : `1v1 Series — Game ${duel.gameNumber} of ${totalGames}`;
 
   const match = simulateT20Match({
     teamA: duel.teamA,
@@ -78,8 +79,9 @@ export function startLiveDuel(
   state: RoomState,
   teamA: TeamId,
   teamB: TeamId,
-  format: "single" | "bo3",
-  pitchCondition: PitchCondition
+  format: "single" | "bo3" | "bo5",
+  pitchCondition: PitchCondition,
+  preLockedBoth = false
 ): LiveDuelState {
   const tA = state.teams[teamA];
   const tB = state.teams[teamB];
@@ -88,19 +90,23 @@ export function startLiveDuel(
   const aIsAI = tA.controllerType !== "human";
   const bIsAI = tB.controllerType !== "human";
 
-  const lockedXIA = aIsAI
-    ? state.playingXIs[teamA] || selectOptimalPlayingXI(teamA, tA.squad)
-    : null;
-  const lockedXIB = bIsAI
-    ? state.playingXIs[teamB] || selectOptimalPlayingXI(teamB, tB.squad)
-    : null;
+  const lockedXIA =
+    aIsAI || preLockedBoth
+      ? state.playingXIs[teamA] || selectOptimalPlayingXI(teamA, tA.squad)
+      : null;
+  const lockedXIB =
+    bIsAI || preLockedBoth
+      ? state.playingXIs[teamB] || selectOptimalPlayingXI(teamB, tB.squad)
+      : null;
+
+  const targetWins: 1 | 2 | 3 = format === "bo5" ? 3 : format === "bo3" ? 2 : 1;
 
   let duel: LiveDuelState = {
     id: `duel-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     teamA,
     teamB,
     format,
-    targetWins: format === "bo3" ? 2 : 1,
+    targetWins,
     gameNumber: 1,
     winsA: 0,
     winsB: 0,
@@ -108,8 +114,8 @@ export function startLiveDuel(
     stage: "xi_lock",
     lockedXIA,
     lockedXIB,
-    readyA: aIsAI,
-    readyB: bIsAI,
+    readyA: aIsAI || preLockedBoth,
+    readyB: bIsAI || preLockedBoth,
     tossWinner: null,
     tossDecision: null,
     currentMatch: null,
@@ -118,15 +124,25 @@ export function startLiveDuel(
     updatedAt: Date.now(),
   };
 
-  // If both sides are AI, run toss immediately
+  // If both sides are ready (either both AI or pre-locked from Custom XI Builder), flip toss!
   if (duel.readyA && duel.readyB) {
     const winner: TeamId = Math.random() < 0.5 ? teamA : teamB;
-    duel = finalizeDuelMatch(
-      state,
-      duel,
-      winner,
-      autoPickTossDecision(pitchCondition)
-    );
+    const winnerTeam = state.teams[winner];
+    if (winnerTeam.controllerType !== "human") {
+      duel = finalizeDuelMatch(
+        state,
+        duel,
+        winner,
+        autoPickTossDecision(pitchCondition)
+      );
+    } else {
+      duel = {
+        ...duel,
+        stage: "toss_decision",
+        tossWinner: winner,
+        tossDecision: null,
+      };
+    }
   }
 
   return duel;

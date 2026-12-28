@@ -27,8 +27,8 @@ interface FriendsPanelProps {
   selectedTeam: TeamId;
   onChallengeCreated: (params: {
     friend: FriendSummary;
-    auctionMode: "full10" | "duel2";
-    seriesFormat: "single" | "bo3";
+    auctionMode: "full10" | "duel2" | "custom_series";
+    seriesFormat: "single" | "bo3" | "bo5";
     hostTeamId: TeamId;
     myFriendCode: string;
   }) => Promise<void>;
@@ -54,8 +54,10 @@ export function FriendsPanel({
 
   // Challenge Modal state
   const [challengeTarget, setChallengeTarget] = useState<FriendSummary | null>(null);
-  const [challengeAuctionMode, setChallengeAuctionMode] = useState<"full10" | "duel2">("full10");
-  const [challengeSeries, setChallengeSeries] = useState<"single" | "bo3">("bo3");
+  const [challengeAuctionMode, setChallengeAuctionMode] = useState<
+    "full10" | "duel2" | "custom_series"
+  >("custom_series");
+  const [challengeSeries, setChallengeSeries] = useState<"single" | "bo3" | "bo5">("bo3");
   const [challengeTeam, setChallengeTeam] = useState<TeamId>(selectedTeam);
   const [sendingChallenge, setSendingChallenge] = useState(false);
 
@@ -204,13 +206,17 @@ export function FriendsPanel({
                 challenged you!
               </div>
               <div className="text-[11px] text-slate-300 mt-0.5">
-                {profile.activeChallenge.auctionMode === "duel2"
-                  ? "Fast 2-Team Elite Duel (55 Stars)"
-                  : "Full 10-Team Auction → 1v1"}{" "}
+                {profile.activeChallenge.auctionMode === "custom_series"
+                  ? "Custom XI & Retentions Series (No Auction)"
+                  : profile.activeChallenge.auctionMode === "duel2"
+                    ? "Fast 2-Team Elite Duel (55 Stars)"
+                    : "Full 10-Team Auction → 1v1"}{" "}
                 •{" "}
-                {profile.activeChallenge.seriesFormat === "bo3"
-                  ? "Best-of-3 Series"
-                  : "Single Match"}{" "}
+                {profile.activeChallenge.seriesFormat === "bo5"
+                  ? "Best-of-5 Series"
+                  : profile.activeChallenge.seriesFormat === "bo3"
+                    ? "Best-of-3 Series"
+                    : "Single Match"}{" "}
                 • Room{" "}
                 <span className="font-mono font-bold text-sky-300">
                   {profile.activeChallenge.roomCode}
@@ -472,12 +478,26 @@ export function FriendsPanel({
             </div>
 
             <div className="space-y-4">
-              {/* Auction Draft Mode */}
+              {/* Auction / Series Draft Mode */}
               <div>
                 <label className="block text-xs font-bold uppercase tracking-wider text-slate-300 mb-2">
-                  1. Choose Auction Mode
+                  1. Choose Squad Mode
                 </label>
-                <div className="grid grid-cols-2 gap-2.5">
+                <div className="grid sm:grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setChallengeAuctionMode("custom_series")}
+                    className={`rounded-xl p-3 text-left border transition cursor-pointer ${
+                      challengeAuctionMode === "custom_series"
+                        ? "bg-sky-500/20 border-sky-400 text-white"
+                        : "bg-slate-950/65 border-white/10 text-slate-300 hover:bg-white/5"
+                    }`}
+                  >
+                    <div className="text-xs font-extrabold">Custom XI &amp; Retentions</div>
+                    <div className="text-[10px] text-slate-400 mt-0.5">
+                      Pick custom 11 + retentions directly → Series! First-locked keeps stars.
+                    </div>
+                  </button>
                   <button
                     type="button"
                     onClick={() => setChallengeAuctionMode("full10")}
@@ -501,9 +521,9 @@ export function FriendsPanel({
                         : "bg-slate-950/65 border-white/10 text-slate-300 hover:bg-white/5"
                     }`}
                   >
-                    <div className="text-xs font-extrabold">Fast 2-Team Elite Duel</div>
+                    <div className="text-xs font-extrabold">2-Team Elite Auction</div>
                     <div className="text-[10px] text-slate-400 mt-0.5">
-                      Top 55 IPL stars • Pure 1v1 draft (0 AI teams)
+                      Top 55 IPL stars • Pure 1v1 auction (0 AI)
                     </div>
                   </button>
                 </div>
@@ -512,30 +532,41 @@ export function FriendsPanel({
               {/* Match Series Format */}
               <div>
                 <label className="block text-xs font-bold uppercase tracking-wider text-slate-300 mb-2">
-                  2. Post-Auction 1v1 Format (Secret XI + Live Toss)
+                  2. Series Length (Secret XI + Live Toss)
                 </label>
-                <div className="grid grid-cols-2 gap-2.5">
+                <div className="grid grid-cols-3 gap-2">
                   <button
                     type="button"
                     onClick={() => setChallengeSeries("single")}
-                    className={`rounded-xl py-2.5 px-3 text-xs font-extrabold border transition cursor-pointer ${
+                    className={`rounded-xl py-2.5 px-2 text-xs font-extrabold border transition cursor-pointer ${
                       challengeSeries === "single"
                         ? "bg-sky-500/20 border-sky-400 text-sky-200"
                         : "bg-slate-950/65 border-white/10 text-slate-400"
                     }`}
                   >
-                    Single 20-Over Match
+                    1 Match
                   </button>
                   <button
                     type="button"
                     onClick={() => setChallengeSeries("bo3")}
-                    className={`rounded-xl py-2.5 px-3 text-xs font-extrabold border transition cursor-pointer ${
+                    className={`rounded-xl py-2.5 px-2 text-xs font-extrabold border transition cursor-pointer ${
                       challengeSeries === "bo3"
                         ? "bg-amber-400/20 border-amber-400 text-amber-200"
                         : "bg-slate-950/65 border-white/10 text-slate-400"
                     }`}
                   >
-                    🏆 Best-of-3 T20 Series
+                    🏆 Best of 3
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setChallengeSeries("bo5")}
+                    className={`rounded-xl py-2.5 px-2 text-xs font-extrabold border transition cursor-pointer ${
+                      challengeSeries === "bo5"
+                        ? "bg-emerald-500/20 border-emerald-400 text-emerald-200"
+                        : "bg-slate-950/65 border-white/10 text-slate-400"
+                    }`}
+                  >
+                    🔥 Best of 5
                   </button>
                 </div>
               </div>

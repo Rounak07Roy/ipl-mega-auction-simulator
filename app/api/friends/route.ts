@@ -36,8 +36,8 @@ export async function POST(req: NextRequest) {
       friendCode?: string;
       accept?: boolean;
       roomCode?: string;
-      auctionMode?: "full10" | "duel2";
-      seriesFormat?: "single" | "bo3";
+      auctionMode?: "full10" | "duel2" | "custom_series";
+      seriesFormat?: "single" | "bo3" | "bo5";
       winnerCode?: string;
       loserCode?: string;
     };
@@ -94,8 +94,14 @@ export async function POST(req: NextRequest) {
           myName: name,
           targetRawCode: body.targetCode || "",
           roomCode: body.roomCode || "",
-          auctionMode: body.auctionMode === "duel2" ? "duel2" : "full10",
-          seriesFormat: body.seriesFormat === "bo3" ? "bo3" : "single",
+          auctionMode:
+            body.auctionMode === "duel2" || body.auctionMode === "custom_series"
+              ? body.auctionMode
+              : "full10",
+          seriesFormat:
+            body.seriesFormat === "bo5" || body.seriesFormat === "bo3"
+              ? body.seriesFormat
+              : "single",
         });
         const data = await getHydratedFriendData(clientId, name);
         return NextResponse.json(

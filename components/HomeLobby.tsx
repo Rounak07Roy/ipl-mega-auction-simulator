@@ -29,6 +29,7 @@ import {
 import { formatINR } from "@/lib/auction-utils";
 import { getClientId } from "@/lib/client-id";
 import {
+  createLocalCustomSeriesRoom,
   createLocalSoloRoom,
   deleteLocalSoloRoom,
   listLocalSoloRooms,
@@ -47,7 +48,7 @@ export function HomeLobby() {
   const [purseLakhs, setPurseLakhs] = useState(12000);
   const [rtmCardsPerTeam, setRtmCardsPerTeam] = useState(2);
   const [maxOverseas, setMaxOverseas] = useState(8);
-  const [auctionMode, setAuctionMode] = useState<"full10" | "duel2">("full10");
+  const [auctionMode, setAuctionMode] = useState<"full10" | "duel2" | "custom_series">("full10");
   const [myFriendCode, setMyFriendCode] = useState<string>("");
   const [savedRooms, setSavedRooms] = useState<
     {
@@ -146,9 +147,11 @@ export function HomeLobby() {
     setErrorMsg(null);
     setLoadingAction("create");
     setLoadingText(
-      auctionMode === "duel2"
-        ? "Creating 2-Team Elite 1v1 Duel Room..."
-        : "Creating 10-Team Mega Auction Room..."
+      auctionMode === "custom_series"
+        ? "Opening Custom XI & Retentions Series Room..."
+        : auctionMode === "duel2"
+          ? "Creating 2-Team Elite 1v1 Duel Room..."
+          : "Creating 10-Team Mega Auction Room..."
     );
     const cleanName = persistName(playerName);
     const hostClientId = getClientId();
@@ -158,9 +161,13 @@ export function HomeLobby() {
       bidTimerSeconds,
       snipeProtection,
       purseLakhs: auctionMode === "duel2" ? Math.min(purseLakhs, 10000) : purseLakhs,
-      rtmCardsPerTeam: auctionMode === "duel2" ? 0 : rtmCardsPerTeam,
+      rtmCardsPerTeam:
+        auctionMode === "duel2" || auctionMode === "custom_series"
+          ? 0
+          : rtmCardsPerTeam,
       squadMode: "standard",
       auctionMode,
+      seriesFormat: auctionMode === "custom_series" ? "bo3" : "single",
       maxOverseas,
     };
 
@@ -202,8 +209,8 @@ export function HomeLobby() {
 
   const handleFriendChallenge = async (params: {
     friend: FriendSummary;
-    auctionMode: "full10" | "duel2";
-    seriesFormat: "single" | "bo3";
+    auctionMode: "full10" | "duel2" | "custom_series";
+    seriesFormat: "single" | "bo3" | "bo5";
     hostTeamId: TeamId;
     myFriendCode: string;
   }) => {
@@ -223,11 +230,14 @@ export function HomeLobby() {
           hostTeamId: params.hostTeamId,
           hostFriendCode: params.myFriendCode,
           settings: {
-            roomName: `${cleanName} vs ${params.friend.name} 1v1`,
+            roomName:
+              params.auctionMode === "custom_series"
+                ? `${cleanName} vs ${params.friend.name} Custom XI`
+                : `${cleanName} vs ${params.friend.name} 1v1`,
             bidTimerSeconds: 10,
             snipeProtection: false,
             purseLakhs: params.auctionMode === "duel2" ? 10000 : 12000,
-            rtmCardsPerTeam: params.auctionMode === "duel2" ? 0 : 2,
+            rtmCardsPerTeam: params.auctionMode === "full10" ? 2 : 0,
             squadMode: "standard",
             auctionMode: params.auctionMode,
             seriesFormat: params.seriesFormat,
@@ -280,6 +290,21 @@ export function HomeLobby() {
     setLoadingText(`Joining ${ch.fromName}'s 1v1 Room (${ch.roomCode})...`);
     persistName(playerName);
     router.push(`/room/${ch.roomCode}`);
+  };
+
+  const handleSoloCustomSeries = () => {
+    setErrorMsg(null);
+    setLoadingAction("solo");
+    setLoadingText(`Opening ${selectedTeam} Custom XI & Retentions Builder...`);
+    const cleanName = persistName(playerName || "Captain");
+    const hostClientId = getClientId();
+    const rec = createLocalCustomSeriesRoom({
+      hostClientId,
+      hostName: cleanName,
+      hostTeamId: selectedTeam,
+      seriesFormat: "bo3",
+    });
+    router.push(`/room/${rec.state.code}`);
   };
 
   const handleSoloDemo = () => {
@@ -457,6 +482,14 @@ export function HomeLobby() {
                 <Zap className="h-4 w-4 fill-slate-950" />
                 Solo / Demo Mode (1 Human + 9 AI)
               </button>
+              <button
+                onClick={handleSoloCustomSeries}
+                disabled={loadingAction !== null}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-sky-500/18 hover:bg-sky-500/28 border border-sky-400/45 text-sky-100 font-extrabold py-2.5 px-4 text-xs transition cursor-pointer disabled:opacity-60"
+              >
+                <Sparkles className="h-3.5 w-3.5 text-sky-300" />
+                Custom XI &amp; Retentions Series (No Auction)
+              </button>
             </div>
           </div>
         </section>
@@ -473,12 +506,12 @@ export function HomeLobby() {
               <span className="text-xs text-slate-400">Host Controls Included</span>
             </div>
 
-            {/* Auction Format Toggle (Full 10-Team vs Fast 2-Team 1v1 Duel) */}
+            {/* Auction / Series Format Toggle */}
             <div className="mb-5">
               <label className="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">
-                Auction Format
+                Game Mode
               </label>
-              <div className="grid sm:grid-cols-2 gap-2.5">
+              <div className="grid sm:grid-cols-3 gap-2.5">
                 <button
                   type="button"
                   onClick={() => setAuctionMode("full10")}
@@ -489,10 +522,10 @@ export function HomeLobby() {
                   }`}
                 >
                   <div className="text-xs font-extrabold">
-                    Full 10-Team Mega Auction (Recommended)
+                    Full 10-Team Auction
                   </div>
                   <div className="text-[10px] text-slate-400 mt-0.5">
-                    231 IPL stars • Min 18 / Max 25 • Unclaimed teams piloted by Smart AI → 1v1 or Tournament
+                    231 IPL stars • Min 18/Max 25 • Smart AI fills open teams
                   </div>
                 </button>
                 <button
@@ -505,10 +538,26 @@ export function HomeLobby() {
                   }`}
                 >
                   <div className="text-xs font-extrabold">
-                    Fast 2-Team Elite 1v1 Duel
+                    2-Team Elite Auction
                   </div>
                   <div className="text-[10px] text-slate-400 mt-0.5">
-                    Top 55 IPL superstars • Just You vs 1 Friend (0 AI teams) • Quick 15–18 player draft → Live 1v1
+                    Top 55 stars • Pure 1v1 draft (0 AI) → Live 1v1 Series
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAuctionMode("custom_series")}
+                  className={`rounded-xl p-3 text-left border transition cursor-pointer ${
+                    auctionMode === "custom_series"
+                      ? "bg-sky-500/20 border-sky-400 text-white"
+                      : "bg-slate-950/60 border-white/10 text-slate-300 hover:bg-white/5"
+                  }`}
+                >
+                  <div className="text-xs font-extrabold">
+                    ✨ Custom XI &amp; Retentions
+                  </div>
+                  <div className="text-[10px] text-slate-400 mt-0.5">
+                    Pick custom 11 + retentions (1st locked wins dupes) → Series!
                   </div>
                 </button>
               </div>
@@ -679,9 +728,11 @@ export function HomeLobby() {
                   </label>
                   <div className="rounded-lg p-2.5 bg-sky-500/12 border border-sky-400/35 text-white">
                     <div className="text-xs font-bold">
-                      {auctionMode === "duel2"
-                        ? "Min 15 / Max 18 Players (2-Team Elite 55 Pool)"
-                        : "Min 18 / Max 25 Players per Team"}
+                      {auctionMode === "custom_series"
+                        ? "Custom 11 + up to 4 Impact Subs (No Auction — Direct Series)"
+                        : auctionMode === "duel2"
+                          ? "Min 15 / Max 18 Players (2-Team Elite 55 Pool)"
+                          : "Min 18 / Max 25 Players per Team"}
                     </div>
                     <div className="text-[10px] text-slate-300 mt-0.5">
                       Budget reserve automatically protects ₹30L per remaining required slot.

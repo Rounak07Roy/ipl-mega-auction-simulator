@@ -41,6 +41,12 @@ import {
   startLiveDuel,
   submitDuelTossDecision,
 } from "./duel-engine";
+import {
+  autoBuildAndLockAIRival,
+  createInitialCustomBuilder,
+  lockCustomSquad,
+  unlockCustomSquad,
+} from "./custom-series-engine";
 import { recordFriendH2H } from "./friends-store";
 
 function activeTeams(record: ServerlessRoomRecord): RoomTeamState[] {
@@ -909,10 +915,18 @@ export async function createServerlessRoom(params: {
 
   const dataset = loadPlayersDataset();
   const partial = params.settings || {};
-  const auctionMode: "full10" | "duel2" =
-    partial.auctionMode === "duel2" ? "duel2" : "full10";
-  const seriesFormat: "single" | "bo3" =
-    partial.seriesFormat === "bo3" ? "bo3" : "single";
+  const auctionMode: "full10" | "duel2" | "custom_series" =
+    partial.auctionMode === "custom_series"
+      ? "custom_series"
+      : partial.auctionMode === "duel2"
+        ? "duel2"
+        : "full10";
+  const seriesFormat: "single" | "bo3" | "bo5" =
+    partial.seriesFormat === "bo5"
+      ? "bo5"
+      : partial.seriesFormat === "bo3"
+        ? "bo3"
+        : "single";
 
   const pool =
     auctionMode === "duel2"
@@ -922,11 +936,13 @@ export async function createServerlessRoom(params: {
   const settings: RoomSettings = {
     roomName: (
       partial.roomName ||
-      (auctionMode === "duel2"
-        ? `${params.hostTeamId} 1v1 Elite Duel`
-        : params.soloMode
-          ? `${params.hostTeamId} Solo Mega Auction`
-          : "IPL Mega Auction 2027")
+      (auctionMode === "custom_series"
+        ? `${params.hostTeamId} Custom XI Series`
+        : auctionMode === "duel2"
+          ? `${params.hostTeamId} 1v1 Elite Duel`
+          : params.soloMode
+            ? `${params.hostTeamId} Solo Mega Auction`
+            : "IPL Mega Auction 2027")
     )
       .trim()
       .slice(0, 48),
@@ -946,14 +962,14 @@ export async function createServerlessRoom(params: {
       )
     ),
     rtmCardsPerTeam:
-      auctionMode === "duel2"
+      auctionMode === "duel2" || auctionMode === "custom_series"
         ? 0
         : Math.min(3, Math.max(0, Math.round(partial.rtmCardsPerTeam ?? 2))),
     squadMode: "standard",
     auctionMode,
     seriesFormat,
-    minSquadSize: auctionMode === "duel2" ? 15 : 18,
-    maxSquadSize: auctionMode === "duel2" ? 18 : 25,
+    minSquadSize: auctionMode === "custom_series" ? 11 : auctionMode === "duel2" ? 15 : 18,
+    maxSquadSize: auctionMode === "custom_series" ? 15 : auctionMode === "duel2" ? 18 : 25,
     maxOverseas: Math.min(
       8,
       Math.max(4, Math.round(partial.maxOverseas ?? 8))
@@ -976,7 +992,7 @@ export async function createServerlessRoom(params: {
     hostSocketId: params.hostClientId,
     hostName: safeHostName,
     settings,
-    phase: "lobby",
+    phase: auctionMode === "custom_series" ? "custom_builder" : "lobby",
     teams,
     currentPlayerIndex: -1,
     currentPlayer: null,
@@ -1000,6 +1016,10 @@ export async function createServerlessRoom(params: {
     lastGavel: null,
     playingXIs: {},
     liveDuel: null,
+    customBuilder:
+      auctionMode === "custom_series"
+        ? createInitialCustomBuilder(seriesFormat, "dew")
+        : null,
     teamFriendCodes: params.hostFriendCode
       ? { [params.hostTeamId]: params.hostFriendCode.trim().toUpperCase() }
       : {},
@@ -1153,7 +1173,9 @@ export async function executeRoomAction(
         error = "Invalid franchise.";
         break;
       }
-      const isLobby = record.state.phase === "lobby";
+      const isLobby =
+        record.state.phase === "lobby" ||
+        record.state.phase === "custom_builder";
       if (
         target.controllerType === "human" &&
         target.socketId !== clientId &&
@@ -1536,7 +1558,12 @@ export async function executeRoomAction(
     case "duelStart": {
       const teamA = payload.teamA as TeamId;
       const teamB = payload.teamB as TeamId;
-      const format = payload.format === "bo3" ? "bo3" : "single";
+      const format =
+        payload.format === "bo5"
+          ? "bo5"
+          : payload.format === "bo3"
+            ? "bo3"
+            : "single";
       const pitch = (payload.pitchCondition as PitchCondition) || "dew";
       if (!teamA || !teamB || teamA === teamB) {
         error = "Select two different franchises for a 1v1 showdown.";
@@ -1633,7 +1660,10 @@ export async function executeRoomAction(
         error = "No active 1v1 showdown to rematch.";
         break;
       }
-      const format = payload.format === "bo3" ? "bo3" : duel.format;
+      const format =
+        payload.format === "bo5" || payload.format === "bo3" || payload.format === "single"
+          ? payload.format
+          : duel.format;
       const pitch = (payload.pitchCondition as PitchCondition) || duel.pitchCondition;
       record.state.liveDuel = startLiveDuel(
         record.state,
@@ -1647,6 +1677,82 @@ export async function executeRoomAction(
 
     case "duelReset": {
       record.state.liveDuel = null;
+      break;
+    }
+
+    case "customAddPlayer": {
+      if (record.state.phase !== "custom_builder" || !record.state.customBuilder) {
+        error = "Custom Builder is not active.";
+        break;
+      }
+      const cp = payload.player as Player;
+      if (!cp || !cp.name?.trim()) {
+        error = "Player name is required.";
+        break;
+      }
+      const cleanPlayer: Player = {
+        ...cp,
+        id: `custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: cp.name.trim().slice(0, 32),
+      };
+      record.state.customBuilder.customPlayers.push(cleanPlayer);
+      break;
+    }
+
+    case "customLockSquad": {
+      if (record.state.phase !== "custom_builder") {
+        error = "Custom Builder is no longer active.";
+        break;
+      }
+      const tid = payload.teamId as TeamId;
+      const team = record.state.teams[tid];
+      if (!team || (team.socketId !== clientId && record.state.hostSocketId !== clientId)) {
+        error = "You can only lock your own franchise's Custom XI.";
+        break;
+      }
+      const res = lockCustomSquad(
+        record.state,
+        record.pool,
+        {
+          teamId: tid,
+          squadPlayerIds: (payload.squadPlayerIds as string[]) || [],
+          xiPlayerIds: (payload.xiPlayerIds as string[]) || [],
+          captainId: String(payload.captainId || ""),
+          wicketkeeperId: String(payload.wicketkeeperId || ""),
+          impactSubIds: (payload.impactSubIds as string[]) || [],
+          seriesFormat: payload.seriesFormat as "single" | "bo3" | "bo5" | undefined,
+          pitchCondition: payload.pitchCondition as PitchCondition | undefined,
+        },
+        now
+      );
+      if (!res.ok) {
+        error = res.error;
+      }
+      break;
+    }
+
+    case "customUnlockSquad": {
+      if (record.state.phase !== "custom_builder") break;
+      const tid = payload.teamId as TeamId;
+      const team = record.state.teams[tid];
+      if (team && (team.socketId === clientId || record.state.hostSocketId === clientId)) {
+        unlockCustomSquad(record.state, tid);
+      }
+      break;
+    }
+
+    case "customFillAIRival": {
+      if (record.state.phase !== "custom_builder") {
+        error = "Custom Builder is not active.";
+        break;
+      }
+      if (record.state.hostSocketId !== clientId) {
+        error = "Only the host can assign an AI rival.";
+        break;
+      }
+      const rivalTeamId = payload.rivalTeamId as TeamId;
+      const res = autoBuildAndLockAIRival(record.state, record.pool, rivalTeamId, now);
+      if (!res.ok) error = res.error;
       break;
     }
 

@@ -41,13 +41,13 @@ interface LiveDuelArenaProps {
   onDuelStart: (
     teamA: TeamId,
     teamB: TeamId,
-    format: "single" | "bo3",
+    format: "single" | "bo3" | "bo5",
     pitchCondition: PitchCondition
   ) => void;
   onDuelLockXI: (config: PlayingXIConfig) => void;
   onDuelTossCall: (decision: "bat" | "bowl") => void;
   onDuelNextGame: (nextPitch?: PitchCondition) => void;
-  onDuelRematch: (format?: "single" | "bo3", pitch?: PitchCondition) => void;
+  onDuelRematch: (format?: "single" | "bo3" | "bo5", pitch?: PitchCondition) => void;
   onDuelReset: () => void;
   onSendChat: (text: string) => void;
   onSendReaction: (emoji: string) => void;
@@ -94,8 +94,12 @@ export function LiveDuelArena({
 
   const [teamA, setTeamA] = useState<TeamId>(defaultTeamA);
   const [teamB, setTeamB] = useState<TeamId>(defaultTeamB);
-  const [seriesFormat, setSeriesFormat] = useState<"single" | "bo3">(
-    room.settings.seriesFormat === "bo3" ? "bo3" : "single"
+  const [seriesFormat, setSeriesFormat] = useState<"single" | "bo3" | "bo5">(
+    room.settings.seriesFormat === "bo5"
+      ? "bo5"
+      : room.settings.seriesFormat === "bo3"
+        ? "bo3"
+        : "single"
   );
   const [pitchCondition, setPitchCondition] = useState<PitchCondition>("dew");
   const [nextGamePitch, setNextGamePitch] = useState<PitchCondition>("flat");
@@ -105,12 +109,12 @@ export function LiveDuelArena({
 
   const celebratedSeriesIdRef = useRef<string | null>(null);
 
-  // Trigger champion confetti when a Best-of-3 series finishes!
+  // Trigger champion confetti when a Best-of-3 / Best-of-5 series finishes!
   useEffect(() => {
     if (
       duel &&
       duel.stage === "series_complete" &&
-      duel.format === "bo3" &&
+      duel.format !== "single" &&
       celebratedSeriesIdRef.current !== `${duel.id}-${duel.matchHistory.length}`
     ) {
       celebratedSeriesIdRef.current = `${duel.id}-${duel.matchHistory.length}`;
@@ -224,29 +228,27 @@ export function LiveDuelArena({
               <label className="block text-xs font-bold uppercase tracking-wider text-slate-400 mb-1.5">
                 Series Format
               </label>
-              <div className="grid grid-cols-2 gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setSeriesFormat("single")}
-                  className={`rounded-xl py-2.5 text-xs font-extrabold border transition cursor-pointer ${
-                    seriesFormat === "single"
-                      ? "bg-sky-500/25 border-sky-400 text-sky-200"
-                      : "bg-slate-950 border-white/10 text-slate-400"
-                  }`}
-                >
-                  Single
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSeriesFormat("bo3")}
-                  className={`rounded-xl py-2.5 text-xs font-extrabold border transition cursor-pointer ${
-                    seriesFormat === "bo3"
-                      ? "bg-amber-400/25 border-amber-400 text-amber-200"
-                      : "bg-slate-950 border-white/10 text-slate-400"
-                  }`}
-                >
-                  🏆 Best of 3
-                </button>
+              <div className="grid grid-cols-3 gap-1">
+                {(
+                  [
+                    ["single", "1G"],
+                    ["bo3", "BO3"],
+                    ["bo5", "BO5"],
+                  ] as const
+                ).map(([fmt, lbl]) => (
+                  <button
+                    key={fmt}
+                    type="button"
+                    onClick={() => setSeriesFormat(fmt)}
+                    className={`rounded-xl py-2.5 text-xs font-extrabold border transition cursor-pointer ${
+                      seriesFormat === fmt
+                        ? "bg-amber-400/25 border-amber-400 text-amber-200"
+                        : "bg-slate-950 border-white/10 text-slate-400"
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
               </div>
             </div>
           </div>
@@ -345,9 +347,11 @@ export function LiveDuelArena({
 
           <div className="rounded-xl bg-slate-950/80 border border-amber-400/35 px-4 py-1.5 text-center">
             <div className="text-[9px] font-extrabold uppercase tracking-widest text-amber-300">
-              {duel.format === "bo3"
-                ? `Best of 3 • Game ${duel.gameNumber}`
-                : "Live 1v1 Showdown"}
+              {duel.format === "bo5"
+                ? `Best of 5 • Game ${duel.gameNumber}`
+                : duel.format === "bo3"
+                  ? `Best of 3 • Game ${duel.gameNumber}`
+                  : "Live 1v1 Showdown"}
             </div>
             <div className="font-mono text-xl font-black text-white tabular-nums">
               {duel.winsA} <span className="text-slate-500">–</span> {duel.winsB}
@@ -615,9 +619,11 @@ export function LiveDuelArena({
                       <div>
                         <div className="text-[11px] font-extrabold uppercase tracking-widest text-amber-300 flex items-center gap-1.5">
                           <Trophy className="h-4 w-4" />{" "}
-                          {duel.format === "bo3"
-                            ? "Best-of-3 Series Champions!"
-                            : "1v1 Match Winner!"}
+                          {duel.format === "bo5"
+                            ? "Best-of-5 Series Champions!"
+                            : duel.format === "bo3"
+                              ? "Best-of-3 Series Champions!"
+                              : "1v1 Match Winner!"}
                         </div>
                         <div className="text-xl sm:text-2xl font-black text-white">
                           {IPL_TEAMS[seriesWinner].name} ({duel.winsA}–{duel.winsB})
@@ -654,13 +660,13 @@ export function LiveDuelArena({
                   </div>
                 )}
 
-                {/* Next Game Bar (Mid Best-of-3 Series) */}
-                {duel.stage === "live_match" && duel.format === "bo3" && (
+                {/* Next Game Bar (Mid Best-of-3 or Best-of-5 Series) */}
+                {duel.stage === "live_match" && duel.format !== "single" && (
                   <div className="glass-panel rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 border border-sky-400/35">
                     <div className="text-xs text-slate-200">
                       <strong>Series Alive ({duel.winsA}–{duel.winsB})!</strong> Ready for{" "}
                       <span className="text-amber-300 font-bold">
-                        Game {duel.gameNumber + 1} of 3
+                        Game {duel.gameNumber + 1} of {duel.format === "bo5" ? 5 : 3}
                       </span>
                       ? Pick the next pitch &amp; adjust your Playing XI:
                     </div>
