@@ -14,6 +14,7 @@ import {
   ArrowRight,
   CheckCircle2,
   Sliders,
+  X,
 } from "lucide-react";
 import { IPL_TEAMS_LIST } from "@/lib/teams";
 import { RoomSettings, RoomState, TeamId } from "@/lib/types";
@@ -39,6 +40,8 @@ export function HomeLobby() {
   const [joinCode, setJoinCode] = useState("");
   const [loadingAction, setLoadingAction] = useState<"create" | "solo" | "join" | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [showSoloModal, setShowSoloModal] = useState(false);
+  const [soloTimer, setSoloTimer] = useState(8);
 
   // Player Pool & Web Sync Admin state
   const [poolCount, setPoolCount] = useState<number>(200);
@@ -110,6 +113,12 @@ export function HomeLobby() {
         setLoadingAction(null);
         return;
       }
+      try {
+        sessionStorage.setItem(
+          `ipl_room_prefetch_${data.state.code}`,
+          JSON.stringify(data.state)
+        );
+      } catch {}
       router.push(`/room/${data.state.code}`);
     } catch {
       setErrorMsg("Network error while creating room. Please try again.");
@@ -134,7 +143,7 @@ export function HomeLobby() {
           soloMode: true,
           settings: {
             roomName: `${selectedTeam} Solo Mega Auction`,
-            bidTimerSeconds: Math.min(bidTimerSeconds, 10),
+            bidTimerSeconds: soloTimer,
             snipeProtection,
             purseLakhs,
             rtmCardsPerTeam,
@@ -153,6 +162,13 @@ export function HomeLobby() {
         setLoadingAction(null);
         return;
       }
+      try {
+        sessionStorage.setItem(
+          `ipl_room_prefetch_${data.state.code}`,
+          JSON.stringify(data.state)
+        );
+      } catch {}
+      setShowSoloModal(false);
       router.push(`/room/${data.state.code}`);
     } catch {
       setErrorMsg("Network error while launching Solo Demo. Please try again.");
@@ -301,12 +317,12 @@ export function HomeLobby() {
                 <strong className="text-white">{selectedTeam}</strong> against 9 intelligent AI franchises (Min 18 / Max 25 Squad).
               </p>
               <button
-                onClick={handleSoloDemo}
+                onClick={() => setShowSoloModal(true)}
                 disabled={loadingAction !== null}
                 className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-slate-950 font-extrabold py-3.5 px-5 text-sm shadow-lg shadow-amber-500/25 transition active:scale-[0.99] disabled:opacity-60 cursor-pointer"
               >
                 <Zap className="h-4 w-4 fill-slate-950" />
-                {loadingAction === "solo" ? "Launching Arena..." : "Solo / Demo Mode (1 Human + 9 AI)"}
+                Solo / Demo Mode (1 Human + 9 AI)
               </button>
             </div>
           </div>
@@ -649,6 +665,110 @@ export function HomeLobby() {
           </div>
         </div>
       </main>
+
+      {/* Solo / Demo Mode Confirm Name & Franchise Modal */}
+      {showSoloModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
+          <div className="glass-panel-gold w-full max-w-lg rounded-2xl p-5 sm:p-6 shadow-2xl max-h-[92vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-white/10 pb-3 mb-4">
+              <div className="flex items-center gap-2">
+                <Zap className="h-5 w-5 text-amber-400" />
+                <h3 className="text-lg font-extrabold text-white">
+                  Confirm Your Franchise &amp; Name
+                </h3>
+              </div>
+              <button
+                onClick={() => setShowSoloModal(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer"
+                aria-label="Close modal"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-4">
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-300 mb-1.5">
+                  Your Manager Name
+                </label>
+                <input
+                  type="text"
+                  value={playerName}
+                  onChange={(e) => setPlayerName(e.target.value)}
+                  maxLength={24}
+                  autoFocus
+                  placeholder="Enter your name"
+                  className="w-full rounded-xl bg-slate-950 border border-white/15 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-2">
+                  <label className="text-xs font-bold uppercase tracking-wider text-slate-300">
+                    Pick Your IPL Franchise
+                  </label>
+                  <span className="text-xs font-bold text-amber-300">
+                    {IPL_TEAMS_LIST.find((t) => t.id === selectedTeam)?.name}
+                  </span>
+                </div>
+                <div className="grid grid-cols-5 gap-2">
+                  {IPL_TEAMS_LIST.map((team) => {
+                    const active = selectedTeam === team.id;
+                    return (
+                      <button
+                        key={team.id}
+                        type="button"
+                        onClick={() => setSelectedTeam(team.id)}
+                        className={`flex flex-col items-center gap-1 rounded-xl p-2 border transition cursor-pointer ${
+                          active
+                            ? "bg-amber-400/20 border-amber-400 shadow-[0_0_16px_rgba(245,185,66,0.3)]"
+                            : "bg-slate-950/65 border-white/10 hover:bg-white/10"
+                        }`}
+                      >
+                        <TeamBadge teamId={team.id} size={36} />
+                        <span className="text-[11px] font-extrabold text-white">
+                          {team.shortName}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between rounded-xl bg-slate-950/70 border border-white/10 px-3.5 py-2.5">
+                <span className="text-xs font-semibold text-slate-300">Bid Timer:</span>
+                <div className="flex gap-1.5">
+                  {[6, 8, 10, 12].map((sec) => (
+                    <button
+                      key={sec}
+                      type="button"
+                      onClick={() => setSoloTimer(sec)}
+                      className={`rounded-lg px-2.5 py-1 text-xs font-mono font-bold border cursor-pointer ${
+                        soloTimer === sec
+                          ? "bg-sky-500/25 border-sky-400 text-sky-200"
+                          : "bg-white/5 border-white/10 text-slate-400"
+                      }`}
+                    >
+                      {sec}s
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <button
+                onClick={handleSoloDemo}
+                disabled={loadingAction === "solo" || !playerName.trim()}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-slate-950 font-extrabold py-3.5 px-5 text-sm shadow-lg shadow-amber-500/25 transition disabled:opacity-50 cursor-pointer"
+              >
+                <Zap className="h-4 w-4 fill-slate-950" />
+                {loadingAction === "solo"
+                  ? "Launching Arena..."
+                  : `Launch as ${selectedTeam} (${playerName.trim() || "Manager"})`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -635,12 +635,15 @@ function applyRTMCounterRaiseInternal(
 
 /**
  * Deterministically advances the room clock up to `now` (works 100% on Vercel Serverless!).
+ * Applies at most ONE AI bid per call (anchored at `now`) so the price NEVER jumps multiple
+ * increments during a network hiccup.
  */
 export function advanceRoomClock(
   record: ServerlessRoomRecord,
   now = Date.now()
-): boolean {
+): { mutated: boolean; poolUpdated: boolean } {
   let mutated = false;
+  let poolUpdated = false;
 
   // Prune reactions older than 4 seconds
   const freshRx = (record.recentReactions || []).filter(
@@ -650,15 +653,17 @@ export function advanceRoomClock(
     record.recentReactions = freshRx;
   }
 
-  if (record.state.phase !== "live") return mutated;
+  if (record.state.phase !== "live") return { mutated, poolUpdated };
 
-  for (let step = 0; step < 12; step++) {
+  for (let step = 0; step < 3; step++) {
     // 1. Gavel transition finished?
     if (record.gavelEndsAt !== null) {
       if (now >= record.gavelEndsAt) {
-        advanceToNextPlayerInternal(record, record.gavelEndsAt);
+        const beforeLen = record.pool.length;
+        advanceToNextPlayerInternal(record, now);
+        if (record.pool.length !== beforeLen) poolUpdated = true;
         mutated = true;
-        continue;
+        break;
       }
       break;
     }
@@ -667,7 +672,6 @@ export function advanceRoomClock(
     if (record.state.rtmState && record.rtmDeadlineAt !== null) {
       if (record.nextAIRTMAt !== null && now >= record.nextAIRTMAt) {
         const rtm = record.state.rtmState;
-        const t = record.nextAIRTMAt;
         if (rtm.stage === "awaiting_counter_raise") {
           const raiseTo = evaluateAIRTMCounterRaise(
             record.state.teams[rtm.winningTeamId],
@@ -676,7 +680,7 @@ export function advanceRoomClock(
             record.state.settings,
             record.state.code
           );
-          applyRTMCounterRaiseInternal(record, "AI", raiseTo, t);
+          applyRTMCounterRaiseInternal(record, "AI", raiseTo, now);
         } else {
           const accept = evaluateAIRTMDecision(
             record.state.teams[rtm.rtmTeamId],
@@ -686,22 +690,21 @@ export function advanceRoomClock(
             record.state.code,
             rtm.stage === "awaiting_rtm_final"
           );
-          applyRTMResponseInternal(record, "AI", accept, t);
+          applyRTMResponseInternal(record, "AI", accept, now);
         }
         mutated = true;
-        continue;
+        break;
       }
 
       if (now >= record.rtmDeadlineAt) {
         const stage = record.state.rtmState.stage;
-        const t = record.rtmDeadlineAt;
         if (stage === "awaiting_counter_raise") {
-          applyRTMCounterRaiseInternal(record, "AI", null, t);
+          applyRTMCounterRaiseInternal(record, "AI", null, now);
         } else {
-          applyRTMResponseInternal(record, "AI", false, t);
+          applyRTMResponseInternal(record, "AI", false, now);
         }
         mutated = true;
-        continue;
+        break;
       }
 
       record.state.rtmState.timerRemainingMs = Math.max(
@@ -720,21 +723,21 @@ export function advanceRoomClock(
       record.nextAIBidAt <= record.bidDeadlineAt &&
       now >= record.nextAIBidAt
     ) {
-      const t = record.nextAIBidAt;
       const aiTeam = record.nextAIBidTeamId;
       record.nextAIBidAt = null;
       record.nextAIBidTeamId = null;
-      const res = applyBidInternal(record, aiTeam, "AI", t);
+      // Anchor at `now` and break so only 1 AI bid occurs per tick — never jumps!
+      const res = applyBidInternal(record, aiTeam, "AI", now);
       if (res.ok) {
         mutated = true;
-        continue;
+        break;
       }
     }
 
     if (now >= record.bidDeadlineAt) {
-      resolveCurrentPlayerInternal(record, record.bidDeadlineAt);
+      resolveCurrentPlayerInternal(record, now);
       mutated = true;
-      continue;
+      break;
     }
 
     record.state.timerRemainingMs = Math.max(0, record.bidDeadlineAt - now);
@@ -744,7 +747,33 @@ export function advanceRoomClock(
   if (mutated) {
     record.state.updatedAt = now;
   }
-  return mutated;
+  return { mutated, poolUpdated };
+}
+
+function isNameTakenByOther(
+  record: ServerlessRoomRecord,
+  clientId: string,
+  candidateName: string
+): boolean {
+  const norm = candidateName.trim().toLowerCase();
+  if (!norm) return false;
+
+  for (const [cid, name] of Object.entries(record.participants || {})) {
+    if (cid !== clientId && name.trim().toLowerCase() === norm) {
+      return true;
+    }
+  }
+  for (const t of Object.values(record.state.teams)) {
+    if (
+      t.controllerType === "human" &&
+      t.socketId &&
+      t.socketId !== clientId &&
+      t.managerName.trim().toLowerCase() === norm
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // --- Public Serverless Actions ---
@@ -856,6 +885,7 @@ export async function createServerlessRoom(params: {
     nextAIBidTeamId: null,
     nextAIRTMAt: null,
     recentReactions: [],
+    participants: { [params.hostClientId]: safeHostName },
   };
 
   if (params.soloMode) {
@@ -877,7 +907,7 @@ export async function createServerlessRoom(params: {
     advanceToNextPlayerInternal(record, now);
   }
 
-  await saveStoredRoom(record);
+  await saveStoredRoom(record, true);
   return record;
 }
 
@@ -886,9 +916,9 @@ export async function getLiveRoomState(code: string): Promise<{
 }> {
   const record = await getStoredRoom(code);
   if (!record) return { record: null };
-  const mutated = advanceRoomClock(record, Date.now());
+  const { mutated, poolUpdated } = advanceRoomClock(record, Date.now());
   if (mutated) {
-    await saveStoredRoom(record);
+    await saveStoredRoom(record, poolUpdated);
   }
   return { record };
 }
@@ -902,6 +932,7 @@ export async function executeRoomAction(
   state?: RoomState;
   reactions?: ReactionEvent[];
   error?: string;
+  errorCode?: string;
 }> {
   const record = await getStoredRoom(code);
   if (!record) {
@@ -912,42 +943,40 @@ export async function executeRoomAction(
   }
 
   const now = Date.now();
-  advanceRoomClock(record, now);
+  const { poolUpdated } = advanceRoomClock(record, now);
 
   const clientId = String(payload.clientId || "");
   const playerName = String(payload.playerName || "Manager").trim().slice(0, 24);
+  if (!record.participants) record.participants = {};
 
   let error: string | undefined;
+  let errorCode: string | undefined;
 
   switch (action) {
     case "join": {
-      let matched = false;
+      if (isNameTakenByOther(record, clientId, playerName)) {
+        error = `The name "${playerName}" is already taken in this room. Please choose a unique name.`;
+        errorCode = "NAME_TAKEN";
+        break;
+      }
+      record.participants[clientId] = playerName;
       for (const t of Object.values(record.state.teams)) {
         if (t.socketId === clientId) {
           t.connected = true;
-          matched = true;
+          t.managerName = playerName;
           break;
-        }
-      }
-      if (!matched) {
-        for (const t of Object.values(record.state.teams)) {
-          if (
-            t.controllerType === "human" &&
-            t.managerName.toLowerCase() === playerName.toLowerCase()
-          ) {
-            t.socketId = clientId;
-            t.connected = true;
-            if (record.state.hostName.toLowerCase() === playerName.toLowerCase()) {
-              record.state.hostSocketId = clientId;
-            }
-            break;
-          }
         }
       }
       break;
     }
 
     case "claimTeam": {
+      if (isNameTakenByOther(record, clientId, playerName)) {
+        error = `The name "${playerName}" is already taken in this room. Please choose a unique name.`;
+        errorCode = "NAME_TAKEN";
+        break;
+      }
+      record.participants[clientId] = playerName;
       const teamId = payload.teamId as TeamId;
       const target = record.state.teams[teamId];
       if (!target) {
@@ -1317,13 +1346,14 @@ export async function executeRoomAction(
   }
 
   record.state.updatedAt = now;
-  await saveStoredRoom(record);
+  await saveStoredRoom(record, poolUpdated);
 
   if (error) {
     return {
       ok: false,
       error,
-      state: record.state,
+      errorCode,
+      state: errorCode === "NAME_TAKEN" ? undefined : record.state,
       reactions: record.recentReactions,
     };
   }

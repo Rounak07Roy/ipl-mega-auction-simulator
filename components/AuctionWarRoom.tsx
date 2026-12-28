@@ -88,6 +88,7 @@ export function AuctionWarRoom({
   const [muted, setMuted] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [rightTab, setRightTab] = useState<"feed" | "queue" | "chat">("feed");
+  const [mobilePanel, setMobilePanel] = useState<"teams" | "feed" | "queue" | "chat">("teams");
   const [seenChatCount, setSeenChatCount] = useState(room.chatMessages?.length ?? 0);
   const [bidFlashKey, setBidFlashKey] = useState(0);
 
@@ -111,15 +112,15 @@ export function AuctionWarRoom({
   }, [myTeam, player, room.currentBid, room.highestBidder, room.settings]);
 
   const unreadChatCount =
-    rightTab === "chat"
+    rightTab === "chat" || mobilePanel === "chat"
       ? 0
       : Math.max(0, (room.chatMessages?.length ?? 0) - seenChatCount);
 
   useEffect(() => {
-    if (rightTab === "chat") {
+    if (rightTab === "chat" || mobilePanel === "chat") {
       setSeenChatCount(room.chatMessages?.length ?? 0);
     }
-  }, [rightTab, room.chatMessages?.length]);
+  }, [rightTab, mobilePanel, room.chatMessages?.length]);
 
   // Sound effects on live bids, gavel, and final 3s countdown
   useEffect(() => {
@@ -312,9 +313,13 @@ export function AuctionWarRoom({
       </header>
 
       {/* Main 3-Column Broadcast Grid */}
-      <div className="mx-auto w-full max-w-[1600px] flex-1 p-3 sm:p-5 grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-        {/* LEFT SIDEBAR: All 10 Teams Live Tracker */}
-        <aside className="lg:col-span-3 order-2 lg:order-1 glass-panel rounded-2xl p-3.5 flex flex-col max-h-[calc(100vh-110px)]">
+      <div className="mx-auto w-full max-w-[1600px] flex-1 p-2.5 sm:p-5 grid grid-cols-1 lg:grid-cols-12 gap-3.5 sm:gap-4 items-start">
+        {/* LEFT SIDEBAR: All 10 Teams Live Tracker (Desktop always visible; Mobile shown via panel tab) */}
+        <aside
+          className={`lg:col-span-3 order-2 lg:order-1 glass-panel rounded-2xl p-3.5 flex-col max-h-[460px] lg:max-h-[calc(100vh-110px)] ${
+            mobilePanel === "teams" ? "flex" : "hidden lg:flex"
+          }`}
+        >
           <div className="flex items-center justify-between pb-2.5 mb-2.5 border-b border-white/10">
             <h2 className="text-xs font-extrabold uppercase tracking-widest text-slate-300 flex items-center gap-1.5">
               <Shield className="h-4 w-4 text-amber-400" /> All 10 Franchises
@@ -429,9 +434,9 @@ export function AuctionWarRoom({
         </aside>
 
         {/* CENTER STAGE: Active Player Card + Countdown + Bid Controls */}
-        <main className="lg:col-span-6 order-1 lg:order-2 space-y-4">
-          {/* Live Auction Set Stepper */}
-          <div className="glass-panel rounded-xl px-3 py-2 flex items-center gap-1.5 overflow-x-auto">
+        <main className="lg:col-span-6 order-1 lg:order-2 space-y-3 sm:space-y-4">
+          {/* Live Auction Set Stepper (Desktop only — saves above-the-fold space on mobile) */}
+          <div className="hidden lg:flex glass-panel rounded-xl px-3 py-2 items-center gap-1.5 overflow-x-auto">
             {(
               [
                 ["Marquee", "Marquee"],
@@ -460,7 +465,7 @@ export function AuctionWarRoom({
           </div>
 
           <div
-            className={`relative rounded-2xl p-5 sm:p-6 overflow-hidden transition-all ${
+            className={`relative rounded-2xl p-3.5 sm:p-6 overflow-hidden transition-all ${
               player?.auctionSet === "Marquee"
                 ? "glass-panel-gold marquee-shimmer"
                 : "glass-panel"
@@ -516,45 +521,57 @@ export function AuctionWarRoom({
 
             {player ? (
               <div key={player.id} className="animate-lot-enter">
-                {/* Player Identity & Ratings */}
-                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-5 border-b border-white/10">
-                  <div className="flex items-start gap-4">
-                    <PlayerAvatar player={player} size="lg" />
-                    <div>
-                      <div className="flex flex-wrap items-center gap-1.5 mb-1.5">
-                        <span className="rounded-md bg-sky-500/20 border border-sky-400/35 px-2 py-0.5 text-[11px] font-bold uppercase tracking-wider text-sky-200">
+                {/* Player Identity & Ratings — Compact on mobile so Bid Button fits above the fold */}
+                <div className="flex items-start justify-between gap-3 pb-3.5 sm:pb-5 border-b border-white/10">
+                  <div className="flex items-start gap-3 sm:gap-4 min-w-0">
+                    <div className="sm:hidden">
+                      <PlayerAvatar player={player} size="md" />
+                    </div>
+                    <div className="hidden sm:block">
+                      <PlayerAvatar player={player} size="lg" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1 sm:gap-1.5 mb-1">
+                        <span className="rounded-md bg-sky-500/20 border border-sky-400/35 px-2 py-0.5 text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-sky-200">
                           {player.role}
                         </span>
-                        <span className="inline-flex items-center gap-1 rounded-md bg-white/8 border border-white/10 px-2 py-0.5 text-[11px] font-semibold text-slate-200">
+                        <span className="inline-flex items-center gap-1 rounded-md bg-white/8 border border-white/10 px-2 py-0.5 text-[10px] sm:text-[11px] font-semibold text-slate-200">
                           {getCountryFlag(player.nationality)} {player.nationality}
                         </span>
                         {player.isOverseas && (
-                          <span className="inline-flex items-center gap-1 rounded-md bg-violet-500/20 border border-violet-400/35 px-2 py-0.5 text-[11px] font-bold text-violet-200">
-                            <Globe2 className="h-3 w-3" /> OS
+                          <span className="inline-flex items-center gap-0.5 rounded-md bg-violet-500/20 border border-violet-400/35 px-1.5 py-0.5 text-[10px] font-bold text-violet-200">
+                            <Globe2 className="h-2.5 w-2.5" /> OS
                           </span>
                         )}
                         {player.previousTeam && room.settings.rtmCardsPerTeam > 0 && (
-                          <span className="inline-flex items-center gap-1 rounded-md bg-amber-500/15 border border-amber-400/35 px-2 py-0.5 text-[11px] font-bold text-amber-200">
-                            <ShieldAlert className="h-3 w-3" /> RTM: {player.previousTeam}
+                          <span className="inline-flex items-center gap-0.5 rounded-md bg-amber-500/15 border border-amber-400/35 px-1.5 py-0.5 text-[10px] font-bold text-amber-200">
+                            <ShieldAlert className="h-2.5 w-2.5" /> RTM:{player.previousTeam}
                           </span>
                         )}
                       </div>
 
-                      <h2 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight leading-tight">
+                      <h2 className="text-xl sm:text-3xl font-extrabold text-white tracking-tight leading-tight truncate">
                         {player.name}
                       </h2>
-                      <p className="text-xs text-slate-400 mt-1">
+                      <p className="text-[11px] sm:text-xs text-slate-400 mt-0.5 truncate">
                         {player.battingStyle}
-                        {player.bowlingStyle !== "None" ? ` • ${player.bowlingStyle}` : ""} •{" "}
-                        <span className="capitalize text-slate-300">
-                          {player.battingOrderHint} slot
-                        </span>
+                        {player.bowlingStyle !== "None" ? ` • ${player.bowlingStyle}` : ""}
                       </p>
+
+                      {/* Mobile inline Form/Legacy pills */}
+                      <div className="flex sm:hidden items-center gap-2 mt-1.5 text-[11px] font-mono font-bold">
+                        <span className="rounded bg-emerald-500/15 border border-emerald-400/30 px-2 py-0.5 text-emerald-300">
+                          Form {player.recentFormRating}
+                        </span>
+                        <span className="rounded bg-amber-500/15 border border-amber-400/30 px-2 py-0.5 text-amber-300">
+                          Legacy {player.iplLegacyRating}
+                        </span>
+                      </div>
                     </div>
                   </div>
 
-                  {/* Form & Legacy Rating Meters */}
-                  <div className="flex sm:flex-col gap-2 shrink-0">
+                  {/* Desktop Form & Legacy Rating Meters */}
+                  <div className="hidden sm:flex flex-col gap-2 shrink-0">
                     <div className="rounded-xl bg-emerald-500/12 border border-emerald-400/30 px-3 py-2 min-w-[104px]">
                       <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-emerald-300 font-bold">
                         <span className="flex items-center gap-1">
@@ -590,42 +607,18 @@ export function AuctionWarRoom({
                   </div>
                 </div>
 
-                {/* Career IPL Stats Strip */}
-                <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 py-4 border-b border-white/10">
-                  {[
-                    { label: "Matches", val: player.stats.matches },
-                    { label: "Runs", val: player.stats.runs.toLocaleString() },
-                    { label: "Avg", val: player.stats.average || "—" },
-                    { label: "Strike Rate", val: player.stats.strikeRate || "—" },
-                    { label: "Wickets", val: player.stats.wickets },
-                    { label: "Economy", val: player.stats.economy || "—" },
-                  ].map((s) => (
-                    <div
-                      key={s.label}
-                      className="rounded-xl bg-slate-950/65 border border-white/8 p-2.5 text-center"
-                    >
-                      <div className="text-[10px] uppercase tracking-wider text-slate-400">
-                        {s.label}
-                      </div>
-                      <div className="text-sm sm:text-base font-extrabold font-mono text-white tabular-nums mt-0.5">
-                        {s.val}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
-                {/* Live Bid Stage & Leading Franchise */}
+                {/* Live Bid Stage & Leading Franchise — Placed RIGHT below Player Name so visible without scrolling on mobile! */}
                 <div
                   key={bidFlashKey}
-                  className="mt-5 rounded-2xl bg-slate-950/80 border border-white/12 p-4 sm:p-5 animate-bid-flash"
+                  className="mt-3.5 sm:mt-5 rounded-2xl bg-slate-950/80 border border-white/12 p-3.5 sm:p-5 animate-bid-flash"
                 >
-                  <div className="grid sm:grid-cols-2 gap-4 items-center">
+                  <div className="flex items-center justify-between gap-3">
                     <div>
-                      <div className="text-xs uppercase tracking-widest text-slate-400 font-semibold">
-                        {room.highestBidder ? "Current Highest Bid" : "Opening Base Price"}
+                      <div className="text-[10px] sm:text-xs uppercase tracking-widest text-slate-400 font-semibold">
+                        {room.highestBidder ? "Current Bid" : "Base Price"}
                       </div>
                       <div
-                        className={`text-4xl sm:text-5xl font-extrabold font-mono tabular-nums tracking-tight mt-1 ${
+                        className={`text-3xl sm:text-5xl font-extrabold font-mono tabular-nums tracking-tight mt-0.5 ${
                           room.highestBidder ? "text-emerald-400" : "text-amber-300"
                         }`}
                       >
@@ -633,34 +626,34 @@ export function AuctionWarRoom({
                           room.highestBidder ? room.currentBid : player.basePrice
                         )}
                       </div>
-                      <div className="text-xs text-slate-400 mt-1">
-                        Base Price: <span className="font-mono text-slate-300">{formatINR(player.basePrice)}</span>
+                      <div className="text-[10px] sm:text-xs text-slate-400 mt-0.5">
+                        Base: <span className="font-mono text-slate-300">{formatINR(player.basePrice, true)}</span>
                       </div>
                     </div>
 
-                    <div className="flex items-center sm:justify-end">
+                    <div className="flex items-center justify-end shrink-0">
                       {room.highestBidder ? (
-                        <div className="flex items-center gap-3 rounded-xl bg-white/6 border border-emerald-400/35 px-4 py-3 w-full sm:w-auto">
-                          <TeamBadge teamId={room.highestBidder} size={46} />
+                        <div className="flex items-center gap-2.5 rounded-xl bg-white/6 border border-emerald-400/35 px-3 py-2 sm:px-4 sm:py-3">
+                          <TeamBadge teamId={room.highestBidder} size={38} />
                           <div>
-                            <div className="text-[10px] uppercase tracking-widest text-emerald-300 font-bold">
-                              Leading Franchise
+                            <div className="text-[9px] sm:text-[10px] uppercase tracking-widest text-emerald-300 font-bold">
+                              Leading
                             </div>
-                            <div className="text-base font-extrabold text-white leading-tight">
-                              {IPL_TEAMS[room.highestBidder].name}
+                            <div className="text-sm sm:text-base font-extrabold text-white leading-tight">
+                              {IPL_TEAMS[room.highestBidder].shortName}
                             </div>
-                            <div className="text-[11px] text-slate-400">
+                            <div className="text-[10px] text-slate-400 max-w-[90px] sm:max-w-[140px] truncate">
                               {room.teams[room.highestBidder].managerName}
                             </div>
                           </div>
                         </div>
                       ) : (
-                        <div className="rounded-xl bg-white/5 border border-dashed border-white/15 px-4 py-3 text-center w-full sm:w-auto">
-                          <div className="text-xs font-semibold text-slate-300">
-                            Awaiting Opening Paddle
+                        <div className="rounded-xl bg-white/5 border border-dashed border-white/15 px-3 py-2 text-center">
+                          <div className="text-[11px] font-semibold text-slate-300">
+                            No Bids Yet
                           </div>
-                          <div className="text-[11px] text-slate-500 mt-0.5">
-                            Open bid at {formatINR(player.basePrice)}
+                          <div className="text-[10px] text-slate-500">
+                            Open @ {formatINR(player.basePrice, true)}
                           </div>
                         </div>
                       )}
@@ -668,21 +661,21 @@ export function AuctionWarRoom({
                   </div>
 
                   {/* Animated Countdown Progress Bar */}
-                  <div className="mt-5">
-                    <div className="flex items-center justify-between text-xs mb-1.5">
+                  <div className="mt-3.5 sm:mt-5">
+                    <div className="flex items-center justify-between text-xs mb-1">
                       <span
-                        className={`font-bold uppercase tracking-wider ${
+                        className={`font-bold uppercase tracking-wider text-[11px] ${
                           isUrgent ? "text-rose-400 animate-pulse" : "text-slate-400"
                         }`}
                       >
                         {room.phase === "paused"
-                          ? "Auction Clock Paused"
+                          ? "Clock Paused"
                           : isUrgent
-                            ? "GOING ONCE... GOING TWICE..."
+                            ? "GOING ONCE... TWICE..."
                             : "Bid Clock"}
                       </span>
                       <span
-                        className={`font-mono text-base font-extrabold tabular-nums ${
+                        className={`font-mono text-sm sm:text-base font-extrabold tabular-nums ${
                           isUrgent
                             ? "text-rose-400"
                             : secsLeft <= 5
@@ -694,7 +687,7 @@ export function AuctionWarRoom({
                       </span>
                     </div>
                     <div
-                      className={`h-3.5 w-full overflow-hidden rounded-full bg-slate-800/90 border border-white/10 ${
+                      className={`h-3 w-full overflow-hidden rounded-full bg-slate-800/90 border border-white/10 ${
                         isUrgent ? "animate-urgent border-rose-500/70" : ""
                       }`}
                     >
@@ -712,51 +705,75 @@ export function AuctionWarRoom({
                   </div>
                 </div>
 
-                {/* Primary Bid Action Button */}
-                <div className="mt-5">
+                {/* Primary Bid Action Button — Directly above the fold on mobile! */}
+                <div className="mt-3.5 sm:mt-5">
                   {myTeam && eligibility ? (
-                    <div className="space-y-2">
+                    <div className="space-y-1.5">
                       <button
                         onClick={() => onBid(myTeam.teamId)}
                         disabled={!eligibility.allowed || room.phase !== "live" || Boolean(room.lastGavel)}
-                        className={`w-full rounded-2xl py-4 px-6 font-extrabold text-base sm:text-lg transition flex items-center justify-center gap-3 ${
+                        className={`w-full rounded-2xl py-3.5 sm:py-4 px-5 font-extrabold text-sm sm:text-lg transition flex items-center justify-center gap-2.5 ${
                           eligibility.allowed && room.phase === "live" && !room.lastGavel
                             ? "bg-gradient-to-r from-emerald-500 via-emerald-400 to-teal-400 hover:from-emerald-400 hover:to-teal-300 text-slate-950 shadow-[0_0_32px_rgba(16,185,129,0.35)] active:scale-[0.985] cursor-pointer"
                             : "bg-slate-800/80 border border-white/10 text-slate-400 cursor-not-allowed"
                         }`}
                       >
-                        <Gavel className="h-5 w-5" />
+                        <Gavel className="h-5 w-5 shrink-0" />
                         {room.highestBidder === myTeam.teamId ? (
-                          <span>YOU HOLD THE HIGHEST BID ({formatINR(room.currentBid)})</span>
+                          <span>LEADING ({formatINR(room.currentBid, true)})</span>
                         ) : (
                           <span>
-                            BID {formatINR(eligibility.nextBid)}
-                            {nextIncrement > 0 ? ` (+${formatINR(nextIncrement, true)})` : " (OPENING BID)"}
+                            BID {formatINR(eligibility.nextBid, true)}
+                            {nextIncrement > 0 ? ` (+${formatINR(nextIncrement, true)})` : " (OPEN)"}
                           </span>
                         )}
                       </button>
 
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs px-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] px-1">
                         {!eligibility.allowed && eligibility.reason ? (
                           <span className="text-amber-300 font-medium">
                             {eligibility.reason}
                           </span>
                         ) : (
-                          <span className="text-slate-400">
-                            Tip: Press <kbd className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[10px] text-white">Space</kbd> to bid instantly
+                          <span className="hidden sm:inline text-slate-400">
+                            Press <kbd className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[10px] text-white">Space</kbd> to bid
                           </span>
                         )}
                         <span className="text-slate-400 font-mono flex items-center gap-1">
-                          <Wallet className="h-3.5 w-3.5 text-amber-400" />
-                          Max Safe Bid: <strong className="text-white">{formatINR(eligibility.maxAffordable, true)}</strong>
+                          <Wallet className="h-3 w-3 text-amber-400" />
+                          Safe Max: <strong className="text-white">{formatINR(eligibility.maxAffordable, true)}</strong>
                         </span>
                       </div>
                     </div>
                   ) : (
-                    <div className="rounded-xl bg-white/5 border border-white/10 p-4 text-center text-xs text-slate-300">
-                      Spectator Mode — click <strong>&ldquo;Take Over&rdquo;</strong> on any AI franchise in the left panel to jump into the bidding war!
+                    <div className="rounded-xl bg-white/5 border border-white/10 p-3 text-center text-xs text-slate-300">
+                      Spectator Mode — tap <strong>&ldquo;Take Over&rdquo;</strong> on any AI franchise to bid!
                     </div>
                   )}
+                </div>
+
+                {/* Career IPL Stats Strip (Below Bid Button for clean mobile above-the-fold) */}
+                <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5 sm:gap-2 pt-3.5 mt-3.5 border-t border-white/10">
+                  {[
+                    { label: "Matches", val: player.stats.matches },
+                    { label: "Runs", val: player.stats.runs.toLocaleString() },
+                    { label: "Avg", val: player.stats.average || "—" },
+                    { label: "SR", val: player.stats.strikeRate || "—" },
+                    { label: "Wkts", val: player.stats.wickets },
+                    { label: "Econ", val: player.stats.economy || "—" },
+                  ].map((s) => (
+                    <div
+                      key={s.label}
+                      className="rounded-xl bg-slate-950/65 border border-white/8 p-2 text-center"
+                    >
+                      <div className="text-[9px] sm:text-[10px] uppercase tracking-wider text-slate-400">
+                        {s.label}
+                      </div>
+                      <div className="text-xs sm:text-sm font-extrabold font-mono text-white tabular-nums mt-0.5">
+                        {s.val}
+                      </div>
+                    </div>
+                  ))}
                 </div>
 
                 {/* On-Deck Next Player Preview */}
@@ -785,10 +802,45 @@ export function AuctionWarRoom({
               </div>
             )}
           </div>
+          {/* Mobile Panel Switcher (Teams / Feed / Queue / Chat) */}
+          <div className="lg:hidden grid grid-cols-4 gap-1 rounded-xl glass-panel p-1">
+            {(
+              [
+                ["teams", "Teams"],
+                ["feed", "Feed"],
+                ["queue", "Queue"],
+                ["chat", "Chat"],
+              ] as const
+            ).map(([tabKey, label]) => (
+              <button
+                key={tabKey}
+                onClick={() => {
+                  setMobilePanel(tabKey);
+                  if (tabKey !== "teams") setRightTab(tabKey);
+                }}
+                className={`rounded-lg py-2 text-xs font-bold transition cursor-pointer ${
+                  mobilePanel === tabKey
+                    ? "bg-blue-600 text-white shadow"
+                    : "text-slate-400"
+                }`}
+              >
+                {label}
+                {tabKey === "chat" && unreadChatCount > 0 && (
+                  <span className="ml-1 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-500 px-1 text-[9px] text-white">
+                    {unreadChatCount}
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
         </main>
 
         {/* RIGHT SIDEBAR: Live Bid History + Upcoming Queue + War Room Chat */}
-        <aside className="lg:col-span-3 order-3 glass-panel rounded-2xl p-3.5 flex flex-col h-[540px] lg:h-[calc(100vh-110px)]">
+        <aside
+          className={`lg:col-span-3 order-3 glass-panel rounded-2xl p-3.5 flex-col h-[460px] lg:h-[calc(100vh-110px)] ${
+            mobilePanel !== "teams" ? "flex" : "hidden lg:flex"
+          }`}
+        >
           <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-950/70 p-1 mb-3 border border-white/8">
             <button
               onClick={() => setRightTab("feed")}

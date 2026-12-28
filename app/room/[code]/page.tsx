@@ -2,9 +2,10 @@
 
 import React, { useCallback, useEffect, useRef, useState, use } from "react";
 import Link from "next/link";
-import { ArrowLeft, Gavel, Loader2, Users } from "lucide-react";
+import { AlertCircle, ArrowLeft, Gavel, Loader2, Users } from "lucide-react";
 import { PlayingXIConfig, ReactionEvent, RoomState, TeamId } from "@/lib/types";
 import { getClientId } from "@/lib/client-id";
+import { getNextBidAmount } from "@/lib/auction-utils";
 import { PreAuctionLobby } from "@/components/PreAuctionLobby";
 import { AuctionWarRoom } from "@/components/AuctionWarRoom";
 import { PostAuctionHub } from "@/components/PostAuctionHub";
@@ -22,6 +23,7 @@ export default function RoomPage({
   const [playerName, setPlayerName] = useState<string>("");
   const [needsNamePrompt, setNeedsNamePrompt] = useState<boolean>(false);
   const [nameInput, setNameInput] = useState<string>("");
+  const [nameError, setNameError] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [reactions, setReactions] = useState<ReactionEvent[]>([]);
@@ -29,24 +31,39 @@ export default function RoomPage({
   const inFlightRef = useRef<boolean>(false);
   const hasRoomRef = useRef<boolean>(false);
   const actionSeqRef = useRef<number>(0);
+  const bidLockRef = useRef<boolean>(false);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
     setTimeout(() => setToastMsg(null), 3200);
   }, []);
 
+  // Hydrate prefetched room instantly (0ms handoff from Create/Solo!)
   useEffect(() => {
     setClientId(getClientId());
+    try {
+      const prefetched = sessionStorage.getItem(`ipl_room_prefetch_${code}`);
+      if (prefetched) {
+        const parsed = JSON.parse(prefetched) as RoomState;
+        if (parsed?.code === code) {
+          hasRoomRef.current = true;
+          setRoom(parsed);
+        }
+        sessionStorage.removeItem(`ipl_room_prefetch_${code}`);
+      }
+    } catch {}
+
     const saved = localStorage.getItem("ipl_manager_name");
     if (saved && saved.trim()) {
       setPlayerName(saved.trim());
+      setNameInput(saved.trim());
     } else {
       setNeedsNamePrompt(true);
     }
-  }, []);
+  }, [code]);
 
   const pollNow = useCallback(async () => {
-    if (inFlightRef.current) return;
+    if (inFlightRef.current || bidLockRef.current) return;
     inFlightRef.current = true;
     const seqAtStart = actionSeqRef.current;
     try {
@@ -57,7 +74,6 @@ export default function RoomPage({
         reactions?: ReactionEvent[];
         error?: string;
       };
-      // Discard stale poll if a user action mutated state while this GET was in flight
       if (actionSeqRef.current !== seqAtStart) return;
 
       if (data.ok && data.state) {
@@ -96,11 +112,23 @@ export default function RoomPage({
           state?: RoomState;
           reactions?: ReactionEvent[];
           error?: string;
+          errorCode?: string;
         };
+
+        if (data.errorCode === "NAME_TAKEN") {
+          setNameError(
+            data.error || "That manager name is already taken in this room."
+          );
+          setNameInput(playerName);
+          setNeedsNamePrompt(true);
+          return;
+        }
+
         if (data.state) {
           hasRoomRef.current = true;
           setRoom(data.state);
           setErrorMsg(null);
+          setNameError(null);
         }
         if (Array.isArray(data.reactions)) {
           setReactions(data.reactions);
@@ -113,27 +141,73 @@ export default function RoomPage({
           }
         }
       } catch {
-        if (action === "join") {
+        if (action === "join" && !hasRoomRef.current) {
           setErrorMsg("Unable to connect to auction room.");
         } else {
-          showToast("Network glitch — retrying...");
+          showToast("Network glitch — syncing...");
         }
       }
     },
     [code, clientId, playerName, showToast]
   );
 
+  // Optimistic bid handler for instant 0ms response!
+  const handleBid = useCallback(
+    async (teamId: TeamId) => {
+      if (!clientId || bidLockRef.current) return;
+      bidLockRef.current = true;
+
+      setRoom((prev) => {
+        if (
+          !prev ||
+          prev.phase !== "live" ||
+          !prev.currentPlayer ||
+          prev.lastGavel ||
+          prev.rtmState ||
+          prev.highestBidder === teamId
+        ) {
+          return prev;
+        }
+        const hadPrior = prev.highestBidder !== null;
+        const nextBid = getNextBidAmount(
+          prev.currentBid,
+          prev.currentPlayer.basePrice,
+          hadPrior
+        );
+        const fullMs = prev.settings.bidTimerSeconds * 1000;
+        const nextRem =
+          prev.settings.snipeProtection && hadPrior
+            ? Math.max(prev.timerRemainingMs, Math.min(fullMs, 4000))
+            : fullMs;
+
+        return {
+          ...prev,
+          currentBid: nextBid,
+          highestBidder: teamId,
+          timerRemainingMs: nextRem,
+        };
+      });
+
+      try {
+        await sendAction("bid", { teamId });
+      } finally {
+        bidLockRef.current = false;
+      }
+    },
+    [clientId, sendAction]
+  );
+
   // Initial join once name & clientId are ready
   useEffect(() => {
     if (!clientId || !playerName || needsNamePrompt) return;
-    sendAction("join");
+    void sendAction("join");
   }, [clientId, playerName, needsNamePrompt, sendAction]);
 
   const roomPhase = room?.phase;
   const hasGavel = Boolean(room?.lastGavel);
   const rtmStage = room?.rtmState?.stage ?? null;
 
-  // Stable live serverless polling (NEVER depends on `room` object!)
+  // Stable live serverless polling (never depends on `room` object!)
   useEffect(() => {
     if (!clientId || !playerName || needsNamePrompt || errorMsg) return;
 
@@ -185,7 +259,12 @@ export default function RoomPage({
 
   const handleConfirmName = (e: React.FormEvent) => {
     e.preventDefault();
-    const clean = nameInput.trim() || "Guest Manager";
+    const clean = nameInput.trim();
+    if (!clean) {
+      setNameError("Please enter a manager name.");
+      return;
+    }
+    setNameError(null);
     localStorage.setItem("ipl_manager_name", clean);
     setPlayerName(clean);
     setNeedsNamePrompt(false);
@@ -198,10 +277,20 @@ export default function RoomPage({
           <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-amber-400/20 border border-amber-400/40 text-amber-300">
             <Users className="h-6 w-6" />
           </div>
-          <h1 className="text-2xl font-extrabold text-white">Join Auction Room</h1>
+          <h1 className="text-2xl font-extrabold text-white">
+            {nameError ? "Choose a Unique Name" : "Join Auction Room"}
+          </h1>
           <p className="text-xs text-slate-400 mt-1">
             Room Code: <span className="font-mono font-bold text-amber-300">{code}</span>
           </p>
+
+          {nameError && (
+            <div className="mt-4 flex items-start gap-2 rounded-xl bg-rose-500/15 border border-rose-400/40 px-3.5 py-2.5 text-left text-xs text-rose-200">
+              <AlertCircle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />
+              <span>{nameError}</span>
+            </div>
+          )}
+
           <form onSubmit={handleConfirmName} className="mt-5 space-y-4">
             <input
               type="text"
@@ -209,7 +298,7 @@ export default function RoomPage({
               onChange={(e) => setNameInput(e.target.value)}
               maxLength={24}
               autoFocus
-              placeholder="Enter your manager name..."
+              placeholder="Enter a unique manager name..."
               className="w-full rounded-xl bg-slate-950 border border-white/15 px-4 py-3 text-sm text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
             />
             <button
@@ -280,7 +369,7 @@ export default function RoomPage({
           mySocketId={clientId}
           myTeamId={myTeamId}
           reactions={reactions}
-          onBid={(teamId) => sendAction("bid", { teamId })}
+          onBid={handleBid}
           onRespondRTM={(accept) => sendAction("rtmRespond", { accept })}
           onSubmitRTMCounterRaise={(amountLakhs) =>
             sendAction("rtmCounterRaise", { amountLakhs })
