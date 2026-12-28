@@ -35,6 +35,11 @@ import {
 import { IPL_TEAMS, IPL_TEAMS_LIST, TEAM_IDS } from "@/lib/teams";
 import { PITCH_CONDITIONS } from "@/lib/match-simulator";
 import { getCountryFlag } from "@/lib/auction-utils";
+import {
+  getPlayerNameSuggestions,
+  LegendPreset,
+  PlayerSuggestion,
+} from "@/lib/player-autocomplete";
 import { TeamBadge } from "./TeamBadge";
 import { WarRoomChat } from "./WarRoomChat";
 
@@ -92,20 +97,25 @@ export function CustomSeriesBuilder({
   const [warningToast, setWarningToast] = useState<string | null>(null);
   const [busyLock, setBusyLock] = useState(false);
 
-  // Search & Filters
+  // Search & Filters + Live Autocomplete
   const [search, setSearch] = useState("");
+  const [searchFocused, setSearchFocused] = useState(false);
+  const [searchHighlightIdx, setSearchHighlightIdx] = useState(0);
   const [roleFilter, setRoleFilter] = useState<PlayerRole | "ALL">("ALL");
   const [onlyMyRetentions, setOnlyMyRetentions] = useState(false);
   const [hideLocked, setHideLocked] = useState(false);
 
-  // Custom Player Creator Modal/Drawer
+  // Custom Player Creator Modal/Drawer + Verified Autocomplete
   const [showCustomForm, setShowCustomForm] = useState(false);
   const [cpName, setCpName] = useState("");
+  const [cpFocused, setCpFocused] = useState(false);
+  const [cpHighlightIdx, setCpHighlightIdx] = useState(0);
   const [cpRole, setCpRole] = useState<PlayerRole>("Batter");
   const [cpOrder, setCpOrder] = useState<Player["battingOrderHint"]>("top");
   const [cpOverseas, setCpOverseas] = useState(false);
   const [cpForm, setCpForm] = useState(88);
   const [cpLegacy, setCpLegacy] = useState(86);
+  const [cpVerifiedLegend, setCpVerifiedLegend] = useState<LegendPreset | null>(null);
 
   // AI Rival picker for solo/instant testing
   const defaultRival: TeamId =
@@ -175,6 +185,94 @@ export function CustomSeriesBuilder({
       return true;
     });
   }, [allPlayers, search, roleFilter, onlyMyRetentions, myTeamId, hideLocked, lockedByOthers]);
+
+  // Live ranked suggestions as the user types letters (prevents misspellings & false names)
+  const searchSuggestions = useMemo(
+    () => getPlayerNameSuggestions(search, allPlayers, true, 7),
+    [search, allPlayers]
+  );
+
+  const customNameSuggestions = useMemo(
+    () => getPlayerNameSuggestions(cpName, allPlayers, true, 7),
+    [cpName, allPlayers]
+  );
+
+  const buildPlayerFromLegend = (leg: LegendPreset): Player => ({
+    id: `custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    name: leg.name,
+    role: leg.role,
+    nationality: leg.nationality,
+    isOverseas: leg.isOverseas,
+    basePrice: 200,
+    auctionSet: "Marquee",
+    recentFormRating: leg.recentFormRating,
+    iplLegacyRating: leg.iplLegacyRating,
+    battingStyle: "Right-hand bat",
+    bowlingStyle:
+      leg.role === "Fast Bowler"
+        ? "Right-arm fast"
+        : leg.role === "Spinner"
+          ? "Right-arm legbreak"
+          : leg.role === "All-Rounder"
+            ? "Right-arm medium"
+            : "None",
+    battingOrderHint: leg.battingOrderHint,
+    previousTeam: myTeamId || undefined,
+    stats: {
+      matches: 110,
+      runs: leg.role === "Fast Bowler" || leg.role === "Spinner" ? 210 : 3400,
+      strikeRate: leg.role === "Fast Bowler" || leg.role === "Spinner" ? 115 : 146,
+      average: leg.role === "Fast Bowler" || leg.role === "Spinner" ? 15 : 37,
+      wickets:
+        leg.role === "Fast Bowler" || leg.role === "Spinner"
+          ? 135
+          : leg.role === "All-Rounder"
+            ? 82
+            : 0,
+      economy:
+        leg.role === "Fast Bowler" || leg.role === "Spinner"
+          ? 7.35
+          : leg.role === "All-Rounder"
+            ? 8.1
+            : 0,
+    },
+  });
+
+  const handlePickSearchSuggestion = (sug: PlayerSuggestion) => {
+    if (sug.kind === "pool") {
+      toggleSelectPlayer(sug.player);
+      setSearch("");
+      setSearchFocused(false);
+    } else {
+      const created = buildPlayerFromLegend(sug.legend);
+      onAddCustomPlayer(created);
+      setSearch(sug.legend.name);
+      setSearchFocused(false);
+      showWarn(
+        `✨ Added IPL Legend "${sug.legend.name}" to the pool — click them to add to your XI!`
+      );
+    }
+  };
+
+  const handlePickCustomSuggestion = (sug: PlayerSuggestion) => {
+    if (sug.kind === "pool") {
+      // Already exists in verified IPL pool -> add directly instead of creating a duplicate!
+      toggleSelectPlayer(sug.player);
+      setCpName("");
+      setCpFocused(false);
+      setShowCustomForm(false);
+      return;
+    }
+    const leg = sug.legend;
+    setCpName(leg.name);
+    setCpRole(leg.role);
+    setCpOrder(leg.battingOrderHint);
+    setCpOverseas(leg.isOverseas);
+    setCpForm(leg.recentFormRating);
+    setCpLegacy(leg.iplLegacyRating);
+    setCpVerifiedLegend(leg);
+    setCpFocused(false);
+  };
 
   const handleCopyInvite = async () => {
     try {
@@ -271,40 +369,55 @@ export function CustomSeriesBuilder({
     e.preventDefault();
     const clean = cpName.trim();
     if (!clean) return;
-    const newPlayer: Player = {
-      id: `custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      name: clean,
-      role: cpRole,
-      nationality: cpOverseas ? "Overseas" : "India",
-      isOverseas: cpOverseas,
-      basePrice: 200,
-      auctionSet: "Marquee",
-      recentFormRating: cpForm,
-      iplLegacyRating: cpLegacy,
-      battingStyle: "Right-hand bat",
-      bowlingStyle:
-        cpRole === "Fast Bowler"
-          ? "Right-arm fast"
-          : cpRole === "Spinner"
-            ? "Right-arm legbreak"
-            : cpRole === "All-Rounder"
-              ? "Right-arm medium"
-              : "None",
-      battingOrderHint: cpOrder,
-      previousTeam: myTeamId || undefined,
-      stats: {
-        matches: 60,
-        runs: cpRole === "Fast Bowler" || cpRole === "Spinner" ? 180 : 1850,
-        strikeRate: cpRole === "Fast Bowler" || cpRole === "Spinner" ? 112 : 144,
-        average: cpRole === "Fast Bowler" || cpRole === "Spinner" ? 14 : 34,
-        wickets: cpRole === "Fast Bowler" || cpRole === "Spinner" ? 78 : cpRole === "All-Rounder" ? 45 : 0,
-        economy: cpRole === "Fast Bowler" || cpRole === "Spinner" ? 7.6 : cpRole === "All-Rounder" ? 8.2 : 0,
-      },
-    };
+
+    // Prevent false/misspelled duplicates of existing verified IPL pool players
+    const poolMatches = getPlayerNameSuggestions(clean, allPlayers, false, 1);
+    const exactOrClosePool = poolMatches[0];
+    if (exactOrClosePool && exactOrClosePool.kind === "pool" && exactOrClosePool.score >= 520) {
+      showWarn(
+        `⚠️ "${exactOrClosePool.player.name}" is already in the verified IPL pool! Pick them from the suggestion dropdown to avoid duplicates or spelling errors.`
+      );
+      setCpFocused(true);
+      return;
+    }
+
+    const newPlayer: Player = cpVerifiedLegend && cpVerifiedLegend.name.toLowerCase() === clean.toLowerCase()
+      ? buildPlayerFromLegend(cpVerifiedLegend)
+      : {
+          id: `custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          name: clean,
+          role: cpRole,
+          nationality: cpOverseas ? "Overseas" : "India",
+          isOverseas: cpOverseas,
+          basePrice: 200,
+          auctionSet: "Marquee",
+          recentFormRating: cpForm,
+          iplLegacyRating: cpLegacy,
+          battingStyle: "Right-hand bat",
+          bowlingStyle:
+            cpRole === "Fast Bowler"
+              ? "Right-arm fast"
+              : cpRole === "Spinner"
+                ? "Right-arm legbreak"
+                : cpRole === "All-Rounder"
+                  ? "Right-arm medium"
+                  : "None",
+          battingOrderHint: cpOrder,
+          previousTeam: myTeamId || undefined,
+          stats: {
+            matches: 60,
+            runs: cpRole === "Fast Bowler" || cpRole === "Spinner" ? 180 : 1850,
+            strikeRate: cpRole === "Fast Bowler" || cpRole === "Spinner" ? 112 : 144,
+            average: cpRole === "Fast Bowler" || cpRole === "Spinner" ? 14 : 34,
+            wickets: cpRole === "Fast Bowler" || cpRole === "Spinner" ? 78 : cpRole === "All-Rounder" ? 45 : 0,
+            economy: cpRole === "Fast Bowler" || cpRole === "Spinner" ? 7.6 : cpRole === "All-Rounder" ? 8.2 : 0,
+          },
+        };
     onAddCustomPlayer(newPlayer);
     setCpName("");
+    setCpVerifiedLegend(null);
     setShowCustomForm(false);
-    showWarn(`✨ Added custom player "${clean}" to the room pool — click them to add to your XI!`);
+    showWarn(`✨ Added "${newPlayer.name}" to the room pool — click them to add to your XI!`);
   };
 
   const handleConfirmLock = () => {
@@ -576,15 +689,104 @@ export function CustomSeriesBuilder({
                     </button>
                   </div>
                   <div className="grid sm:grid-cols-3 gap-2.5">
-                    <input
-                      type="text"
-                      value={cpName}
-                      onChange={(e) => setCpName(e.target.value)}
-                      maxLength={32}
-                      required
-                      placeholder="Player Name (e.g. AB de Villiers)"
-                      className="rounded-lg bg-slate-900 border border-white/15 px-3 py-2 text-xs text-white placeholder-slate-500"
-                    />
+                    <div className="relative">
+                      <input
+                        type="text"
+                        value={cpName}
+                        onFocus={() => setCpFocused(true)}
+                        onBlur={() => setTimeout(() => setCpFocused(false), 180)}
+                        onChange={(e) => {
+                          setCpName(e.target.value);
+                          setCpVerifiedLegend(null);
+                          setCpHighlightIdx(0);
+                          setCpFocused(true);
+                        }}
+                        onKeyDown={(e) => {
+                          if (!cpFocused || customNameSuggestions.length === 0) return;
+                          if (e.key === "ArrowDown") {
+                            e.preventDefault();
+                            setCpHighlightIdx((i) => (i + 1) % customNameSuggestions.length);
+                          } else if (e.key === "ArrowUp") {
+                            e.preventDefault();
+                            setCpHighlightIdx(
+                              (i) =>
+                                (i - 1 + customNameSuggestions.length) %
+                                customNameSuggestions.length
+                            );
+                          } else if (e.key === "Enter") {
+                            e.preventDefault();
+                            handlePickCustomSuggestion(
+                              customNameSuggestions[cpHighlightIdx] ||
+                                customNameSuggestions[0]
+                            );
+                          } else if (e.key === "Escape") {
+                            setCpFocused(false);
+                          }
+                        }}
+                        maxLength={32}
+                        required
+                        autoComplete="off"
+                        placeholder="Type name (auto-suggests verified players)..."
+                        className="w-full rounded-lg bg-slate-900 border border-white/15 px-3 py-2 text-xs text-white placeholder-slate-500 focus:border-sky-400 focus:outline-none"
+                      />
+
+                      {/* Live Verified Autocomplete Dropdown (prevents typos & false names) */}
+                      {cpFocused && customNameSuggestions.length > 0 && (
+                        <div className="absolute left-0 right-0 sm:w-80 top-full mt-1 z-40 rounded-xl bg-slate-950 border border-sky-400/45 shadow-2xl overflow-hidden max-h-60 overflow-y-auto">
+                          <div className="px-3 py-1.5 bg-slate-900/90 border-b border-white/10 text-[10px] font-bold uppercase tracking-wider text-sky-300">
+                            Verified Name Suggestions (↑↓ + Enter)
+                          </div>
+                          {customNameSuggestions.map((sug, idx) => {
+                            const active = idx === cpHighlightIdx;
+                            const isPool = sug.kind === "pool";
+                            const name = isPool ? sug.player.name : sug.legend.name;
+                            const role = isPool ? sug.player.role : sug.legend.role;
+                            const nat = isPool ? sug.player.nationality : sug.legend.nationality;
+                            const oppLock = isPool ? lockedByOthers.get(sug.player.id) : null;
+
+                            return (
+                              <button
+                                key={`${sug.kind}-${name}`}
+                                type="button"
+                                onMouseDown={(ev) => {
+                                  ev.preventDefault();
+                                  handlePickCustomSuggestion(sug);
+                                }}
+                                className={`w-full text-left px-3 py-2 flex items-center justify-between gap-2 text-xs transition cursor-pointer ${
+                                  active ? "bg-sky-500/20 text-white" : "hover:bg-white/8 text-slate-200"
+                                }`}
+                              >
+                                <div className="min-w-0">
+                                  <div className="font-bold truncate flex items-center gap-1.5">
+                                    <span>{name}</span>
+                                    <span>{getCountryFlag(nat)}</span>
+                                  </div>
+                                  <div className="text-[10px] text-slate-400">
+                                    {role} •{" "}
+                                    {isPool
+                                      ? "In Active IPL Pool (Click to Add to XI)"
+                                      : "IPL Legend Preset (Auto-fills Stats)"}
+                                  </div>
+                                </div>
+                                {oppLock ? (
+                                  <span className="rounded-full bg-rose-500/25 border border-rose-400/50 px-2 py-0.5 text-[9px] font-extrabold text-rose-200 shrink-0">
+                                    🔒 {oppLock.teamId}
+                                  </span>
+                                ) : isPool ? (
+                                  <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9px] font-extrabold text-emerald-300 shrink-0">
+                                    IN POOL
+                                  </span>
+                                ) : (
+                                  <span className="rounded bg-amber-400/20 px-1.5 py-0.5 text-[9px] font-extrabold text-amber-300 shrink-0">
+                                    LEGEND
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
                     <select
                       value={cpRole}
                       onChange={(e) => setCpRole(e.target.value as PlayerRole)}
@@ -655,17 +857,107 @@ export function CustomSeriesBuilder({
                 </form>
               )}
 
-              {/* Filters Row */}
+              {/* Filters Row with Live Player Name Autocomplete */}
               <div className="grid sm:grid-cols-12 gap-2">
                 <div className="sm:col-span-5 relative">
                   <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
                     value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                    placeholder="Search player or country..."
-                    className="w-full rounded-xl bg-slate-950 border border-white/15 pl-8 pr-3 py-2 text-xs text-white placeholder-slate-500"
+                    onFocus={() => setSearchFocused(true)}
+                    onBlur={() => setTimeout(() => setSearchFocused(false), 180)}
+                    onChange={(e) => {
+                      setSearch(e.target.value);
+                      setSearchHighlightIdx(0);
+                      setSearchFocused(true);
+                    }}
+                    onKeyDown={(e) => {
+                      if (!searchFocused || searchSuggestions.length === 0) return;
+                      if (e.key === "ArrowDown") {
+                        e.preventDefault();
+                        setSearchHighlightIdx((i) => (i + 1) % searchSuggestions.length);
+                      } else if (e.key === "ArrowUp") {
+                        e.preventDefault();
+                        setSearchHighlightIdx(
+                          (i) =>
+                            (i - 1 + searchSuggestions.length) %
+                            searchSuggestions.length
+                        );
+                      } else if (e.key === "Enter") {
+                        e.preventDefault();
+                        handlePickSearchSuggestion(
+                          searchSuggestions[searchHighlightIdx] || searchSuggestions[0]
+                        );
+                      } else if (e.key === "Escape") {
+                        setSearchFocused(false);
+                      }
+                    }}
+                    autoComplete="off"
+                    placeholder="Type player letters (e.g. Vir, Bum, AB)..."
+                    className="w-full rounded-xl bg-slate-950 border border-white/15 pl-8 pr-3 py-2 text-xs text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
                   />
+
+                  {/* Instant Autocomplete Suggestions Dropdown */}
+                  {searchFocused && searchSuggestions.length > 0 && (
+                    <div className="absolute left-0 right-0 sm:w-80 top-full mt-1 z-40 rounded-xl bg-slate-950 border border-amber-400/45 shadow-2xl overflow-hidden max-h-64 overflow-y-auto">
+                      <div className="px-3 py-1.5 bg-slate-900/90 border-b border-white/10 text-[10px] font-bold uppercase tracking-wider text-amber-300">
+                        Quick-Complete Player Suggestions (↑↓ + Enter)
+                      </div>
+                      {searchSuggestions.map((sug, idx) => {
+                        const active = idx === searchHighlightIdx;
+                        const isPool = sug.kind === "pool";
+                        const name = isPool ? sug.player.name : sug.legend.name;
+                        const role = isPool ? sug.player.role : sug.legend.role;
+                        const nat = isPool ? sug.player.nationality : sug.legend.nationality;
+                        const oppLock = isPool ? lockedByOthers.get(sug.player.id) : null;
+                        const picked = isPool && selectedIds.includes(sug.player.id);
+
+                        return (
+                          <button
+                            key={`${sug.kind}-${name}`}
+                            type="button"
+                            onMouseDown={(ev) => {
+                              ev.preventDefault();
+                              handlePickSearchSuggestion(sug);
+                            }}
+                            className={`w-full text-left px-3 py-2 flex items-center justify-between gap-2 text-xs transition cursor-pointer ${
+                              active ? "bg-amber-400/18 text-white" : "hover:bg-white/8 text-slate-200"
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="font-bold truncate flex items-center gap-1.5">
+                                <span>{name}</span>
+                                <span>{getCountryFlag(nat)}</span>
+                              </div>
+                              <div className="text-[10px] text-slate-400">
+                                {role} •{" "}
+                                {isPool
+                                  ? `Form ${sug.player.recentFormRating} / Leg ${sug.player.iplLegacyRating}`
+                                  : `IPL Legend • Form ${sug.legend.recentFormRating}`}
+                              </div>
+                            </div>
+                            {oppLock ? (
+                              <span className="rounded-full bg-rose-500/25 border border-rose-400/50 px-2 py-0.5 text-[9px] font-extrabold text-rose-200 shrink-0">
+                                🔒 {oppLock.teamId}
+                              </span>
+                            ) : picked ? (
+                              <span className="rounded-full bg-emerald-400 px-2 py-0.5 text-[9px] font-extrabold text-slate-950 shrink-0">
+                                IN XI
+                              </span>
+                            ) : isPool ? (
+                              <span className="rounded bg-white/10 px-1.5 py-0.5 text-[9px] font-bold text-emerald-300 shrink-0">
+                                + Add
+                              </span>
+                            ) : (
+                              <span className="rounded bg-amber-400/20 px-1.5 py-0.5 text-[9px] font-extrabold text-amber-300 shrink-0">
+                                + Legend
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
                 <select
                   value={roleFilter}

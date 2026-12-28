@@ -5,6 +5,7 @@ import { Search, Star, X } from "lucide-react";
 import playersData from "@/data/players.json";
 import { AuctionSet, Player, PlayerRole, RoomState } from "@/lib/types";
 import { formatINR, getCountryFlag } from "@/lib/auction-utils";
+import { getPlayerNameSuggestions } from "@/lib/player-autocomplete";
 import { TeamBadge } from "./TeamBadge";
 
 interface PoolBrowserModalProps {
@@ -25,6 +26,8 @@ export function PoolBrowserModal({
   onClose,
 }: PoolBrowserModalProps) {
   const [query, setQuery] = useState("");
+  const [queryFocused, setQueryFocused] = useState(false);
+  const [highlightIdx, setHighlightIdx] = useState(0);
   const [roleFilter, setRoleFilter] = useState<PlayerRole | "ALL">("ALL");
   const [setFilter, setSetFilter] = useState<AuctionSet | "ALL">("ALL");
   const [statusFilter, setStatusFilter] = useState<
@@ -32,6 +35,11 @@ export function PoolBrowserModal({
   >("UPCOMING");
 
   const wishlistSet = useMemo(() => new Set(wishlistIds), [wishlistIds]);
+
+  const querySuggestions = useMemo(
+    () => getPlayerNameSuggestions(query, ALL_PLAYERS, false, 6),
+    [query]
+  );
 
   const soldMap = useMemo(() => {
     const m = new Map<string, { teamId: keyof RoomState["teams"]; price: number }>();
@@ -109,10 +117,70 @@ export function PoolBrowserModal({
             <input
               type="text"
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search player or country..."
+              onFocus={() => setQueryFocused(true)}
+              onBlur={() => setTimeout(() => setQueryFocused(false), 160)}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setHighlightIdx(0);
+                setQueryFocused(true);
+              }}
+              onKeyDown={(e) => {
+                if (!queryFocused || querySuggestions.length === 0) return;
+                if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  setHighlightIdx((i) => (i + 1) % querySuggestions.length);
+                } else if (e.key === "ArrowUp") {
+                  e.preventDefault();
+                  setHighlightIdx(
+                    (i) => (i - 1 + querySuggestions.length) % querySuggestions.length
+                  );
+                } else if (e.key === "Enter") {
+                  e.preventDefault();
+                  const chosen =
+                    querySuggestions[highlightIdx] || querySuggestions[0];
+                  if (chosen && chosen.kind === "pool") {
+                    setQuery(chosen.player.name);
+                    setQueryFocused(false);
+                  }
+                } else if (e.key === "Escape") {
+                  setQueryFocused(false);
+                }
+              }}
+              autoComplete="off"
+              placeholder="Type player letters to auto-complete..."
               className="w-full rounded-xl bg-slate-900 border border-white/15 pl-8 pr-3 py-2 text-xs text-white placeholder-slate-500 focus:border-sky-400 focus:outline-none"
             />
+            {queryFocused && querySuggestions.length > 0 && (
+              <div className="absolute left-0 right-0 sm:w-72 top-full mt-1 z-50 rounded-xl bg-slate-950 border border-sky-400/45 shadow-2xl overflow-hidden max-h-56 overflow-y-auto">
+                {querySuggestions.map((sug, idx) => {
+                  if (sug.kind !== "pool") return null;
+                  const active = idx === highlightIdx;
+                  return (
+                    <button
+                      key={sug.player.id}
+                      type="button"
+                      onMouseDown={(ev) => {
+                        ev.preventDefault();
+                        setQuery(sug.player.name);
+                        setQueryFocused(false);
+                      }}
+                      className={`w-full text-left px-3 py-2 flex items-center justify-between gap-2 text-xs transition cursor-pointer ${
+                        active
+                          ? "bg-sky-500/20 text-white"
+                          : "hover:bg-white/8 text-slate-200"
+                      }`}
+                    >
+                      <span className="font-bold truncate">
+                        {sug.player.name} {getCountryFlag(sug.player.nationality)}
+                      </span>
+                      <span className="text-[10px] text-slate-400 shrink-0">
+                        {sug.player.role}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           <select
