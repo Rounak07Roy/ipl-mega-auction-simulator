@@ -6,6 +6,20 @@ import { AlertCircle, ArrowLeft, Gavel, Loader2, Users } from "lucide-react";
 import { PlayingXIConfig, ReactionEvent, RoomState, TeamId } from "@/lib/types";
 import { getClientId } from "@/lib/client-id";
 import { getNextBidAmount } from "@/lib/auction-utils";
+import {
+  addLocalChat,
+  applyLocalBid,
+  fastFinishLocal,
+  loadLocalSoloRecord,
+  LocalSoloRecord,
+  passLocalLot,
+  respondLocalRTM,
+  saveLocalSoloRecord,
+  saveLocalXI,
+  submitLocalRTMCounterRaise,
+  tickLocalSoloRoom,
+  toggleLocalPause,
+} from "@/lib/solo-local-engine";
 import { PreAuctionLobby } from "@/components/PreAuctionLobby";
 import { AuctionWarRoom } from "@/components/AuctionWarRoom";
 import { PostAuctionHub } from "@/components/PostAuctionHub";
@@ -19,6 +33,7 @@ export default function RoomPage({
   const code = rawCode.toUpperCase();
 
   const [room, setRoom] = useState<RoomState | null>(null);
+  const [isLocalSolo, setIsLocalSolo] = useState<boolean>(false);
   const [clientId, setClientId] = useState<string>("");
   const [playerName, setPlayerName] = useState<string>("");
   const [needsNamePrompt, setNeedsNamePrompt] = useState<boolean>(false);
@@ -27,7 +42,10 @@ export default function RoomPage({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [reactions, setReactions] = useState<ReactionEvent[]>([]);
+  const [connectionStatus, setConnectionStatus] = useState<"local" | "synced" | "slow">("synced");
+  const [latencyMs, setLatencyMs] = useState<number>(0);
 
+  const localRecordRef = useRef<LocalSoloRecord | null>(null);
   const inFlightRef = useRef<boolean>(false);
   const hasRoomRef = useRef<boolean>(false);
   const actionSeqRef = useRef<number>(0);
@@ -38,9 +56,27 @@ export default function RoomPage({
     setTimeout(() => setToastMsg(null), 3200);
   }, []);
 
-  // Hydrate prefetched room instantly (0ms handoff from Create/Solo!)
+  // Hydrate Local Solo Room OR prefetched Multiplayer Room instantly (0ms!)
   useEffect(() => {
-    setClientId(getClientId());
+    const cid = getClientId();
+    setClientId(cid);
+
+    const localRec = loadLocalSoloRecord(code);
+    if (localRec) {
+      // Ensure clientId matches host so refresh keeps full control
+      localRec.state.hostSocketId = cid;
+      for (const t of Object.values(localRec.state.teams)) {
+        if (t.controllerType === "human") t.socketId = cid;
+      }
+      localRecordRef.current = localRec;
+      setIsLocalSolo(true);
+      setConnectionStatus("local");
+      hasRoomRef.current = true;
+      setPlayerName(localRec.state.hostName);
+      setRoom({ ...localRec.state });
+      return;
+    }
+
     try {
       const prefetched = sessionStorage.getItem(`ipl_room_prefetch_${code}`);
       if (prefetched) {
@@ -62,12 +98,39 @@ export default function RoomPage({
     }
   }, [code]);
 
+  // --- ZERO-LATENCY LOCAL SOLO ENGINE LOOP (100ms) ---
+  useEffect(() => {
+    if (!isLocalSolo) return;
+    const id = setInterval(() => {
+      const rec = localRecordRef.current;
+      if (!rec) return;
+      const changed = tickLocalSoloRoom(rec, Date.now());
+      if (changed) {
+        setRoom({ ...rec.state });
+      }
+    }, 100);
+    return () => clearInterval(id);
+  }, [isLocalSolo]);
+
+  // --- MULTIPLAYER SERVER POLLING WITH 2.5s ABORT WATCHDOG ---
   const pollNow = useCallback(async () => {
-    if (inFlightRef.current || bidLockRef.current) return;
+    if (isLocalSolo || inFlightRef.current || bidLockRef.current) return;
     inFlightRef.current = true;
     const seqAtStart = actionSeqRef.current;
+    const startedAt = Date.now();
+    const controller = new AbortController();
+    const abortTimer = setTimeout(() => controller.abort(), 2500);
+
     try {
-      const res = await fetch(`/api/rooms/${code}`, { cache: "no-store" });
+      const res = await fetch(`/api/rooms/${code}`, {
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      clearTimeout(abortTimer);
+      const elapsed = Date.now() - startedAt;
+      setLatencyMs(elapsed);
+      setConnectionStatus(elapsed > 1400 ? "slow" : "synced");
+
       const data = (await res.json()) as {
         ok: boolean;
         state?: RoomState;
@@ -86,20 +149,24 @@ export default function RoomPage({
         setErrorMsg(data.error || `Room ${code} not found.`);
       }
     } catch {
-      // Ignore transient poll errors
+      clearTimeout(abortTimer);
+      setConnectionStatus("slow");
     } finally {
       inFlightRef.current = false;
     }
-  }, [code]);
+  }, [code, isLocalSolo]);
 
   const sendAction = useCallback(
     async (action: string, extra: Record<string, unknown> = {}) => {
-      if (!clientId) return;
+      if (!clientId || isLocalSolo) return;
       actionSeqRef.current += 1;
+      const controller = new AbortController();
+      const abortTimer = setTimeout(() => controller.abort(), 4500);
       try {
         const res = await fetch(`/api/rooms/${code}/action`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
           body: JSON.stringify({
             action,
             clientId,
@@ -107,6 +174,7 @@ export default function RoomPage({
             ...extra,
           }),
         });
+        clearTimeout(abortTimer);
         const data = (await res.json()) as {
           ok: boolean;
           state?: RoomState;
@@ -129,6 +197,7 @@ export default function RoomPage({
           setRoom(data.state);
           setErrorMsg(null);
           setNameError(null);
+          setConnectionStatus("synced");
         }
         if (Array.isArray(data.reactions)) {
           setReactions(data.reactions);
@@ -141,22 +210,104 @@ export default function RoomPage({
           }
         }
       } catch {
+        clearTimeout(abortTimer);
+        setConnectionStatus("slow");
         if (action === "join" && !hasRoomRef.current) {
           setErrorMsg("Unable to connect to auction room.");
         } else {
-          showToast("Network glitch — syncing...");
+          showToast("Connection hiccup — resyncing...");
         }
       }
     },
-    [code, clientId, playerName, showToast]
+    [code, clientId, isLocalSolo, playerName, showToast]
   );
 
-  // Optimistic bid handler for instant 0ms response!
+  // Initial multiplayer join
+  useEffect(() => {
+    if (isLocalSolo || !clientId || !playerName || needsNamePrompt) return;
+    void sendAction("join");
+  }, [isLocalSolo, clientId, playerName, needsNamePrompt, sendAction]);
+
+  const roomPhase = room?.phase;
+  const hasGavel = Boolean(room?.lastGavel);
+  const rtmStage = room?.rtmState?.stage ?? null;
+
+  // Stable multiplayer polling
+  useEffect(() => {
+    if (isLocalSolo || !clientId || !playerName || needsNamePrompt || errorMsg) {
+      return;
+    }
+
+    const intervalMs =
+      roomPhase === "live"
+        ? 450
+        : roomPhase === "completed"
+          ? 3000
+          : 1200;
+
+    const id = setInterval(() => {
+      void pollNow();
+    }, intervalMs);
+
+    return () => clearInterval(id);
+  }, [
+    isLocalSolo,
+    code,
+    clientId,
+    playerName,
+    needsNamePrompt,
+    errorMsg,
+    roomPhase,
+    pollNow,
+  ]);
+
+  // Smooth 100ms local countdown interpolation for multiplayer mode
+  useEffect(() => {
+    if (isLocalSolo || roomPhase !== "live" || hasGavel) return;
+    const tick = setInterval(() => {
+      setRoom((prev) => {
+        if (!prev || prev.phase !== "live" || prev.lastGavel) return prev;
+        if (prev.rtmState) {
+          return {
+            ...prev,
+            rtmState: {
+              ...prev.rtmState,
+              timerRemainingMs: Math.max(0, prev.rtmState.timerRemainingMs - 100),
+            },
+          };
+        }
+        return {
+          ...prev,
+          timerRemainingMs: Math.max(0, prev.timerRemainingMs - 100),
+        };
+      });
+    }, 100);
+    return () => clearInterval(tick);
+  }, [isLocalSolo, roomPhase, hasGavel, rtmStage]);
+
+  const myTeamId: TeamId | null = room
+    ? (Object.values(room.teams).find(
+        (t) => t.controllerType === "human" && t.socketId === clientId
+      )?.teamId ?? null)
+    : null;
+
+  // --- UNIFIED ACTION HANDLERS (0ms Local Solo OR Multiplayer HTTP) ---
   const handleBid = useCallback(
     async (teamId: TeamId) => {
+      if (isLocalSolo) {
+        const rec = localRecordRef.current;
+        if (!rec) return;
+        const res = applyLocalBid(rec, teamId, Date.now());
+        if (!res.ok && res.error) showToast(res.error);
+        else {
+          saveLocalSoloRecord(rec);
+          setRoom({ ...rec.state });
+        }
+        return;
+      }
+
       if (!clientId || bidLockRef.current) return;
       bidLockRef.current = true;
-
       setRoom((prev) => {
         if (
           !prev ||
@@ -179,7 +330,6 @@ export default function RoomPage({
           prev.settings.snipeProtection && hadPrior
             ? Math.max(prev.timerRemainingMs, Math.min(fullMs, 4000))
             : fullMs;
-
         return {
           ...prev,
           currentBid: nextBid,
@@ -194,68 +344,131 @@ export default function RoomPage({
         bidLockRef.current = false;
       }
     },
-    [clientId, sendAction]
+    [isLocalSolo, clientId, sendAction, showToast]
   );
 
-  // Initial join once name & clientId are ready
-  useEffect(() => {
-    if (!clientId || !playerName || needsNamePrompt) return;
-    void sendAction("join");
-  }, [clientId, playerName, needsNamePrompt, sendAction]);
+  const handlePassLot = useCallback(() => {
+    if (isLocalSolo) {
+      const rec = localRecordRef.current;
+      if (!rec) return;
+      passLocalLot(rec, Date.now());
+      setRoom({ ...rec.state });
+      return;
+    }
+    void sendAction("passLot");
+  }, [isLocalSolo, sendAction]);
 
-  const roomPhase = room?.phase;
-  const hasGavel = Boolean(room?.lastGavel);
-  const rtmStage = room?.rtmState?.stage ?? null;
+  const handleRespondRTM = useCallback(
+    (accept: boolean) => {
+      if (isLocalSolo) {
+        const rec = localRecordRef.current;
+        if (!rec) return;
+        respondLocalRTM(rec, accept, Date.now());
+        saveLocalSoloRecord(rec);
+        setRoom({ ...rec.state });
+        return;
+      }
+      void sendAction("rtmRespond", { accept });
+    },
+    [isLocalSolo, sendAction]
+  );
 
-  // Stable live serverless polling (never depends on `room` object!)
-  useEffect(() => {
-    if (!clientId || !playerName || needsNamePrompt || errorMsg) return;
+  const handleSubmitCounterRaise = useCallback(
+    (amountLakhs: number | null) => {
+      if (isLocalSolo) {
+        const rec = localRecordRef.current;
+        if (!rec) return;
+        submitLocalRTMCounterRaise(rec, amountLakhs, Date.now());
+        saveLocalSoloRecord(rec);
+        setRoom({ ...rec.state });
+        return;
+      }
+      void sendAction("rtmCounterRaise", { amountLakhs });
+    },
+    [isLocalSolo, sendAction]
+  );
 
-    const intervalMs =
-      roomPhase === "live"
-        ? 450
-        : roomPhase === "completed"
-          ? 3000
-          : 1200;
+  const handleSendChat = useCallback(
+    (text: string) => {
+      if (isLocalSolo) {
+        const rec = localRecordRef.current;
+        if (!rec) return;
+        addLocalChat(rec, playerName, myTeamId, text);
+        setRoom({ ...rec.state });
+        return;
+      }
+      void sendAction("chat", { text });
+    },
+    [isLocalSolo, playerName, myTeamId, sendAction]
+  );
 
-    const id = setInterval(() => {
-      void pollNow();
-    }, intervalMs);
-
-    return () => clearInterval(id);
-  }, [code, clientId, playerName, needsNamePrompt, errorMsg, roomPhase, pollNow]);
-
-  // Smooth 100ms local countdown interpolation between server polls
-  useEffect(() => {
-    if (roomPhase !== "live" || hasGavel) return;
-    const tick = setInterval(() => {
-      setRoom((prev) => {
-        if (!prev || prev.phase !== "live" || prev.lastGavel) return prev;
-        if (prev.rtmState) {
-          const nextMs = Math.max(0, prev.rtmState.timerRemainingMs - 100);
-          return {
-            ...prev,
-            rtmState: {
-              ...prev.rtmState,
-              timerRemainingMs: nextMs,
-            },
-          };
-        }
-        const nextMs = Math.max(0, prev.timerRemainingMs - 100);
-        return {
-          ...prev,
-          timerRemainingMs: nextMs,
+  const handleSendReaction = useCallback(
+    (emoji: string) => {
+      if (isLocalSolo) {
+        const rx: ReactionEvent = {
+          id: `rx-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          emoji,
+          senderName: playerName,
+          teamId: myTeamId,
+          timestamp: Date.now(),
         };
-      });
-    }, 100);
-    return () => clearInterval(tick);
-  }, [roomPhase, hasGavel, rtmStage]);
+        setReactions((prev) => [...prev.slice(-5), rx]);
+        setTimeout(() => {
+          setReactions((prev) => prev.filter((x) => x.id !== rx.id));
+        }, 3000);
+        return;
+      }
+      void sendAction("reaction", { emoji, teamId: myTeamId });
+    },
+    [isLocalSolo, playerName, myTeamId, sendAction]
+  );
 
-  const myTeamId: TeamId | null = room
-    ? (Object.values(room.teams).find(
-        (t) => t.controllerType === "human" && t.socketId === clientId
-      )?.teamId ?? null)
-    : null;
+  const handleTogglePause = useCallback(() => {
+    if (isLocalSolo) {
+      const rec = localRecordRef.current;
+      if (!rec) return;
+      toggleLocalPause(rec, Date.now());
+      setRoom({ ...rec.state });
+      return;
+    }
+    void sendAction("togglePause");
+  }, [isLocalSolo, sendAction]);
+
+  const handleSkipPlayer = useCallback(() => {
+    if (isLocalSolo) {
+      const rec = localRecordRef.current;
+      if (!rec) return;
+      passLocalLot(rec, Date.now());
+      setRoom({ ...rec.state });
+      return;
+    }
+    void sendAction("skip");
+  }, [isLocalSolo, sendAction]);
+
+  const handleFastFinish = useCallback(() => {
+    if (isLocalSolo) {
+      const rec = localRecordRef.current;
+      if (!rec) return;
+      fastFinishLocal(rec, Date.now());
+      setRoom({ ...rec.state });
+      return;
+    }
+    void sendAction("fastFinish");
+  }, [isLocalSolo, sendAction]);
+
+  const handleSaveXI = useCallback(
+    (config: PlayingXIConfig) => {
+      if (isLocalSolo) {
+        const rec = localRecordRef.current;
+        if (!rec) return;
+        saveLocalXI(rec, config);
+        setRoom({ ...rec.state });
+        return;
+      }
+      void sendAction("saveXI", { config });
+    },
+    [isLocalSolo, sendAction]
+  );
 
   const handleConfirmName = (e: React.FormEvent) => {
     e.preventDefault();
@@ -356,10 +569,8 @@ export default function RoomPage({
           playerName={playerName}
           onClaimTeam={(teamId) => sendAction("claimTeam", { teamId })}
           onStartAuction={() => sendAction("start")}
-          onSendChat={(text) => sendAction("chat", { text })}
-          onSendReaction={(emoji) =>
-            sendAction("reaction", { emoji, teamId: myTeamId })
-          }
+          onSendChat={handleSendChat}
+          onSendReaction={handleSendReaction}
         />
       )}
 
@@ -369,19 +580,18 @@ export default function RoomPage({
           mySocketId={clientId}
           myTeamId={myTeamId}
           reactions={reactions}
+          connectionStatus={connectionStatus}
+          latencyMs={latencyMs}
           onBid={handleBid}
-          onRespondRTM={(accept) => sendAction("rtmRespond", { accept })}
-          onSubmitRTMCounterRaise={(amountLakhs) =>
-            sendAction("rtmCounterRaise", { amountLakhs })
-          }
-          onSendChat={(text) => sendAction("chat", { text })}
-          onSendReaction={(emoji) =>
-            sendAction("reaction", { emoji, teamId: myTeamId })
-          }
-          onTogglePause={() => sendAction("togglePause")}
-          onSkipPlayer={() => sendAction("skip")}
+          onPassLot={handlePassLot}
+          onRespondRTM={handleRespondRTM}
+          onSubmitRTMCounterRaise={handleSubmitCounterRaise}
+          onSendChat={handleSendChat}
+          onSendReaction={handleSendReaction}
+          onTogglePause={handleTogglePause}
+          onSkipPlayer={handleSkipPlayer}
           onReplaceWithAI={(teamId) => sendAction("replaceWithAI", { teamId })}
-          onFastFinish={() => sendAction("fastFinish")}
+          onFastFinish={handleFastFinish}
           onUnlockPostAuction={() => sendAction("unlockPost")}
           onClaimAITeam={(teamId) => sendAction("claimTeam", { teamId })}
         />
@@ -392,7 +602,7 @@ export default function RoomPage({
           room={room}
           mySocketId={clientId}
           myTeamId={myTeamId}
-          onSaveXI={(config: PlayingXIConfig) => sendAction("saveXI", { config })}
+          onSaveXI={handleSaveXI}
         />
       )}
     </>

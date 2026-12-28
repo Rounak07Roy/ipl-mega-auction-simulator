@@ -20,6 +20,7 @@ import { IPL_TEAMS_LIST } from "@/lib/teams";
 import { RoomSettings, RoomState, TeamId } from "@/lib/types";
 import { formatINR } from "@/lib/auction-utils";
 import { getClientId } from "@/lib/client-id";
+import { createLocalSoloRoom, listLocalSoloRooms } from "@/lib/solo-local-engine";
 import { TeamBadge } from "./TeamBadge";
 
 export function HomeLobby() {
@@ -34,7 +35,15 @@ export function HomeLobby() {
   const [rtmCardsPerTeam, setRtmCardsPerTeam] = useState(2);
   const [maxOverseas, setMaxOverseas] = useState(8);
   const [savedRooms, setSavedRooms] = useState<
-    { code: string; name: string; phase: string; humans: number; soldCount: number; updatedAt: number }[]
+    {
+      code: string;
+      name: string;
+      phase: string;
+      humans: number;
+      soldCount: number;
+      updatedAt: number;
+      isLocalSolo?: boolean;
+    }[]
   >([]);
 
   const [joinCode, setJoinCode] = useState("");
@@ -61,10 +70,23 @@ export function HomeLobby() {
       })
       .catch(() => {});
 
+    const localSolo = listLocalSoloRooms();
+    if (localSolo.length > 0) setSavedRooms(localSolo);
+
     fetch("/api/rooms")
       .then((r) => r.json())
       .then((d) => {
-        if (Array.isArray(d.rooms)) setSavedRooms(d.rooms);
+        const remote = Array.isArray(d.rooms) ? d.rooms : [];
+        const merged = [...localSolo, ...remote].sort(
+          (a, b) => b.updatedAt - a.updatedAt
+        );
+        const seen = new Set<string>();
+        const unique = merged.filter((x) => {
+          if (seen.has(x.code)) return false;
+          seen.add(x.code);
+          return true;
+        });
+        setSavedRooms(unique.slice(0, 10));
       })
       .catch(() => {});
   }, []);
@@ -126,54 +148,29 @@ export function HomeLobby() {
     }
   };
 
-  const handleSoloDemo = async () => {
+  const handleSoloDemo = () => {
     setErrorMsg(null);
     setLoadingAction("solo");
     const cleanName = persistName(playerName || "Solo Manager");
     const hostClientId = getClientId();
 
-    try {
-      const res = await fetch("/api/rooms", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          hostClientId,
-          hostName: cleanName,
-          hostTeamId: selectedTeam,
-          soloMode: true,
-          settings: {
-            roomName: `${selectedTeam} Solo Mega Auction`,
-            bidTimerSeconds: soloTimer,
-            snipeProtection,
-            purseLakhs,
-            rtmCardsPerTeam,
-            squadMode: "standard",
-            maxOverseas,
-          },
-        }),
-      });
-      const data = (await res.json()) as {
-        ok: boolean;
-        state?: RoomState;
-        error?: string;
-      };
-      if (!data.ok || !data.state) {
-        setErrorMsg(data.error || "Could not launch Solo Demo.");
-        setLoadingAction(null);
-        return;
-      }
-      try {
-        sessionStorage.setItem(
-          `ipl_room_prefetch_${data.state.code}`,
-          JSON.stringify(data.state)
-        );
-      } catch {}
-      setShowSoloModal(false);
-      router.push(`/room/${data.state.code}`);
-    } catch {
-      setErrorMsg("Network error while launching Solo Demo. Please try again.");
-      setLoadingAction(null);
-    }
+    // Instant 0ms Local Solo Engine (zero server round-trips!)
+    const rec = createLocalSoloRoom({
+      hostClientId,
+      hostName: cleanName,
+      hostTeamId: selectedTeam,
+      settings: {
+        roomName: `${selectedTeam} Solo Mega Auction`,
+        bidTimerSeconds: soloTimer,
+        snipeProtection,
+        purseLakhs,
+        rtmCardsPerTeam,
+        squadMode: "standard",
+        maxOverseas,
+      },
+    });
+    setShowSoloModal(false);
+    router.push(`/room/${rec.state.code}`);
   };
 
   const handleJoinRoom = (e: React.FormEvent) => {
@@ -622,6 +619,11 @@ export function HomeLobby() {
                         <div className="text-[10px] text-slate-400 font-mono mt-0.5">
                           {sr.code} • {sr.soldCount} sold •{" "}
                           <span className="uppercase text-sky-300">{sr.phase}</span>
+                          {sr.isLocalSolo && (
+                            <span className="ml-1.5 rounded bg-emerald-500/20 px-1 text-[9px] font-bold text-emerald-300">
+                              0ms SOLO
+                            </span>
+                          )}
                         </div>
                       </div>
                       <span className="rounded-lg bg-amber-400/15 border border-amber-400/35 px-2.5 py-1 text-[10px] font-bold text-amber-200 shrink-0">

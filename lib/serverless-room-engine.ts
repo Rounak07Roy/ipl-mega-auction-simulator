@@ -1174,6 +1174,55 @@ export async function executeRoomAction(
       break;
     }
 
+    case "passLot": {
+      const player = record.state.currentPlayer;
+      if (!player || record.gavelEndsAt !== null || record.state.rtmState !== null) {
+        break;
+      }
+      const humanCount = Object.values(record.state.teams).filter(
+        (t) => t.controllerType === "human"
+      ).length;
+      if (humanCount <= 1 || record.state.hostSocketId === clientId) {
+        // Resolve realistically among AI teams when human(s) pass
+        const vals: { teamId: TeamId; val: number }[] = [];
+        for (const t of Object.values(record.state.teams)) {
+          if (t.controllerType !== "ai") continue;
+          const elig = checkBidEligibility(
+            t,
+            player,
+            record.state.currentBid,
+            record.state.highestBidder,
+            record.state.settings
+          );
+          if (!elig.allowed) continue;
+          const val = computeAIValuationLakhs(
+            t,
+            player,
+            record.state.settings,
+            record.state.code
+          );
+          if (val >= elig.nextBid) vals.push({ teamId: t.teamId, val });
+        }
+        if (vals.length > 0) {
+          vals.sort((a, b) => b.val - a.val);
+          const top = vals[0];
+          const second = vals[1];
+          const minPrice = getNextBidAmount(
+            record.state.currentBid,
+            player.basePrice,
+            record.state.highestBidder !== null
+          );
+          const price = second
+            ? Math.min(top.val, Math.max(minPrice, second.val + 25))
+            : minPrice;
+          record.state.highestBidder = top.teamId;
+          record.state.currentBid = Math.round(price / 5) * 5;
+        }
+        resolveCurrentPlayerInternal(record, now);
+      }
+      break;
+    }
+
     case "replaceWithAI": {
       if (record.state.hostSocketId !== clientId) {
         error = "Only the host can replace managers with AI.";

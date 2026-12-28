@@ -57,6 +57,34 @@ globalStore.__iplServerlessRooms = memMap;
 const poolCache = globalStore.__iplPoolCache ?? new Map<string, Player[]>();
 globalStore.__iplPoolCache = poolCache;
 
+const TCP_OP_TIMEOUT_MS = 1800;
+
+function withTimeout<T>(promise: Promise<T>, ms = TCP_OP_TIMEOUT_MS): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("Redis timeout")), ms);
+    promise
+      .then((val) => {
+        clearTimeout(timer);
+        resolve(val);
+      })
+      .catch((err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+  });
+}
+
+function resetTcpRedisClient() {
+  const existing = globalStore.__iplRedisClient;
+  globalStore.__iplRedisClient = undefined;
+  globalStore.__iplRedisConnecting = null;
+  if (existing) {
+    try {
+      existing.disconnect().catch(() => {});
+    } catch {}
+  }
+}
+
 async function getTcpRedisClient(): Promise<RedisClientType> {
   if (globalStore.__iplRedisClient?.isOpen) {
     return globalStore.__iplRedisClient;
@@ -68,22 +96,25 @@ async function getTcpRedisClient(): Promise<RedisClientType> {
   const client = createClient({
     url: REDIS_TCP_URL,
     socket: {
-      connectTimeout: 4000,
-      reconnectStrategy: (retries) => (retries > 2 ? false : 200),
+      connectTimeout: 2500,
+      keepAlive: true,
+      keepAliveInitialDelay: 5000,
+      reconnectStrategy: (retries) => (retries > 1 ? false : 150),
     },
   }) as RedisClientType;
 
-  client.on("error", () => {});
+  client.on("error", () => {
+    resetTcpRedisClient();
+  });
 
-  globalStore.__iplRedisConnecting = client
-    .connect()
+  globalStore.__iplRedisConnecting = withTimeout(client.connect(), 2800)
     .then(() => {
       globalStore.__iplRedisClient = client;
       globalStore.__iplRedisConnecting = null;
       return client;
     })
     .catch((err) => {
-      globalStore.__iplRedisConnecting = null;
+      resetTcpRedisClient();
       throw err;
     });
 
@@ -151,8 +182,8 @@ export async function getStoredRoom(
       const cachedPool = poolCache.get(code);
 
       if (cachedPool) {
-        // Fast path: only fetch the tiny hot room state (~5KB)!
-        const rawHot = await client.get(`ipl:room:${code}`);
+        // Fast path: only fetch the tiny hot room state (~5KB) with strict 1.8s timeout!
+        const rawHot = await withTimeout(client.get(`ipl:room:${code}`));
         if (rawHot) {
           const parsed = JSON.parse(rawHot) as HotRoomData & { pool?: Player[] };
           const full: ServerlessRoomRecord = {
@@ -164,11 +195,13 @@ export async function getStoredRoom(
           return full;
         }
       } else {
-        // Cold instance: fetch hot state + pool in parallel (1 round-trip!)
-        const [rawHot, rawPool] = await Promise.all([
-          client.get(`ipl:room:${code}`),
-          client.get(`ipl:room:${code}:pool`),
-        ]);
+        // Cold instance: fetch hot state + pool in parallel with strict timeout!
+        const [rawHot, rawPool] = await withTimeout(
+          Promise.all([
+            client.get(`ipl:room:${code}`),
+            client.get(`ipl:room:${code}:pool`),
+          ])
+        );
         if (rawHot) {
           const parsed = JSON.parse(rawHot) as HotRoomData & { pool?: Player[] };
           const pool = rawPool
@@ -185,7 +218,8 @@ export async function getStoredRoom(
         }
       }
     } catch {
-      // Fallback to warm memory
+      // Destroy zombie TCP socket immediately so next call opens a clean connection
+      resetTcpRedisClient();
     }
   } else if (USE_UPSTASH_REST) {
     try {
@@ -246,9 +280,11 @@ export async function saveStoredRoom(
           client.sAdd("ipl:rooms:index", code)
         );
       }
-      await Promise.all(ops);
+      await withTimeout(Promise.all(ops));
       return;
-    } catch {}
+    } catch {
+      resetTcpRedisClient();
+    }
   } else if (USE_UPSTASH_REST) {
     try {
       const ops: Promise<unknown>[] = [
@@ -266,9 +302,11 @@ export async function saveStoredRoom(
           upstashCommand(["SADD", "ipl:rooms:index", code])
         );
       }
-      await Promise.all(ops);
+      await withTimeout(Promise.all(ops));
       return;
-    } catch {}
+    } catch {
+      resetTcpRedisClient();
+    }
   }
 
   flushLocalDisk();
