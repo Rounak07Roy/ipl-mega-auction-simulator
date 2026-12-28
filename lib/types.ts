@@ -96,8 +96,12 @@ export interface RoomSettings {
   purseLakhs: number; // default 12000 (₹120 Cr)
   rtmCardsPerTeam: number; // 0 to 3 (default 2)
   squadMode: "standard" | "quick11";
-  minSquadSize: number; // 18 for standard, 11 for quick11
-  maxSquadSize: number; // 25 for standard, 11 for quick11
+  /** full10 = all 10 franchises (231 pool), duel2 = 2-player head-to-head elite 55 pool */
+  auctionMode?: "full10" | "duel2";
+  /** Default 1v1 match series format when playing with a friend */
+  seriesFormat?: "single" | "bo3";
+  minSquadSize: number; // 18 for standard, 15 for duel2
+  maxSquadSize: number; // 25 for standard, 18 for duel2
   maxOverseas: number; // default 8
 }
 
@@ -169,6 +173,73 @@ export interface PlayingXIConfig {
 
 export type PitchCondition = "flat" | "spin" | "seam" | "dew";
 
+export type LiveDuelStage =
+  | "xi_lock"
+  | "toss_decision"
+  | "live_match"
+  | "series_complete";
+
+export interface LiveDuelState {
+  id: string;
+  teamA: TeamId;
+  teamB: TeamId;
+  format: "single" | "bo3";
+  targetWins: 1 | 2;
+  gameNumber: number; // 1, 2, or 3
+  winsA: number;
+  winsB: number;
+  pitchCondition: PitchCondition;
+  stage: LiveDuelStage;
+  lockedXIA?: PlayingXIConfig | null;
+  lockedXIB?: PlayingXIConfig | null;
+  readyA: boolean;
+  readyB: boolean;
+  tossWinner?: TeamId | null;
+  tossDecision?: "bat" | "bowl" | null;
+  currentMatch?: MatchResult | null;
+  matchHistory: MatchResult[];
+  h2hRecorded?: boolean;
+  updatedAt: number;
+}
+
+export interface FriendRequest {
+  fromCode: string;
+  fromName: string;
+  createdAt: number;
+}
+
+export interface FriendChallenge {
+  id: string;
+  fromCode: string;
+  fromName: string;
+  toCode: string;
+  toName: string;
+  roomCode: string;
+  auctionMode: "full10" | "duel2";
+  seriesFormat: "single" | "bo3";
+  createdAt: number;
+}
+
+export interface FriendProfile {
+  friendCode: string; // e.g. ROUNAK#4821
+  clientId: string;
+  name: string;
+  friends: string[]; // list of friendCodes
+  incomingRequests: FriendRequest[];
+  outgoingRequests: string[];
+  h2h: Record<string, { wins: number; losses: number }>;
+  activeChallenge?: FriendChallenge | null;
+  lastSeenAt: number;
+}
+
+export interface FriendSummary {
+  friendCode: string;
+  name: string;
+  online: boolean;
+  wins: number;
+  losses: number;
+}
+
 export interface RoomState {
   code: string;
   hostSocketId: string;
@@ -194,6 +265,10 @@ export interface RoomState {
   playingXIs: Partial<Record<TeamId, PlayingXIConfig>>;
   /** Latest simulated 1v1 match synced across all humans in the room */
   latestMatch?: MatchResult | null;
+  /** Interactive online 1v1 showdown state (Secret XI Lock-In + Live Toss + Best-of-3) */
+  liveDuel?: LiveDuelState | null;
+  /** Optional Friend Codes linked to teams in this room for H2H tracking */
+  teamFriendCodes?: Partial<Record<TeamId, string>>;
   canUnlockPostAuction: boolean;
   createdAt: number;
   updatedAt: number;

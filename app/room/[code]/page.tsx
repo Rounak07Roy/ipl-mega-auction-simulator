@@ -3,20 +3,31 @@
 import React, { useCallback, useEffect, useRef, useState, use } from "react";
 import Link from "next/link";
 import { AlertCircle, ArrowLeft, Gavel, Loader2, Users } from "lucide-react";
-import { MatchResult, PlayingXIConfig, ReactionEvent, RoomState, TeamId } from "@/lib/types";
+import {
+  PitchCondition,
+  PlayingXIConfig,
+  ReactionEvent,
+  RoomState,
+  TeamId,
+} from "@/lib/types";
 import { getClientId } from "@/lib/client-id";
 import { getNextBidAmount } from "@/lib/auction-utils";
 import {
   addLocalChat,
   applyLocalBid,
+  callLocalDuelToss,
   fastFinishLocal,
   loadLocalSoloRecord,
   LocalSoloRecord,
+  lockLocalDuelXI,
+  nextLocalDuelGame,
   passLocalLot,
+  rematchLocalDuel,
+  resetLocalDuel,
   respondLocalRTM,
-  saveLocalMatchResult,
   saveLocalSoloRecord,
   saveLocalXI,
+  startLocalDuel,
   submitLocalRTMCounterRaise,
   tickLocalSoloRoom,
   toggleLocalPause,
@@ -174,6 +185,10 @@ export default function RoomPage({
       actionSeqRef.current += 1;
       const controller = new AbortController();
       const abortTimer = setTimeout(() => controller.abort(), 2500);
+      const storedFriendCode =
+        typeof window !== "undefined"
+          ? localStorage.getItem("ipl_friend_code") || ""
+          : "";
       try {
         const res = await fetch(`/api/rooms/${code}/action`, {
           method: "POST",
@@ -183,6 +198,7 @@ export default function RoomPage({
             action,
             clientId,
             playerName,
+            ...(storedFriendCode ? { friendCode: storedFriendCode } : {}),
             ...extra,
           }),
         });
@@ -249,6 +265,7 @@ export default function RoomPage({
   const roomPhase = room?.phase;
   const hasGavel = Boolean(room?.lastGavel);
   const rtmStage = room?.rtmState?.stage ?? null;
+  const hasLiveDuel = Boolean(room?.liveDuel);
 
   // Sequential self-pacing polling (waits for previous poll to complete -> zero overlapping requests!)
   useEffect(() => {
@@ -263,7 +280,9 @@ export default function RoomPage({
       roomPhase === "live"
         ? 350
         : roomPhase === "completed"
-          ? 2500
+          ? hasLiveDuel
+            ? 750
+            : 2200
           : 1000;
 
     const loop = async () => {
@@ -288,6 +307,7 @@ export default function RoomPage({
     needsNamePrompt,
     errorMsg,
     roomPhase,
+    hasLiveDuel,
     pollNow,
   ]);
 
@@ -494,19 +514,91 @@ export default function RoomPage({
     [isLocalSolo, sendAction]
   );
 
-  const handleSaveMatchResult = useCallback(
-    (match: MatchResult) => {
+  const handleDuelStart = useCallback(
+    (
+      teamA: TeamId,
+      teamB: TeamId,
+      format: "single" | "bo3",
+      pitchCondition: PitchCondition
+    ) => {
       if (isLocalSolo) {
         const rec = localRecordRef.current;
         if (!rec) return;
-        saveLocalMatchResult(rec, match);
+        startLocalDuel(rec, teamA, teamB, format, pitchCondition);
         setRoom({ ...rec.state });
         return;
       }
-      void sendAction("saveMatchResult", { match });
+      void sendAction("duelStart", { teamA, teamB, format, pitchCondition });
     },
     [isLocalSolo, sendAction]
   );
+
+  const handleDuelLockXI = useCallback(
+    (config: PlayingXIConfig) => {
+      if (isLocalSolo) {
+        const rec = localRecordRef.current;
+        if (!rec) return;
+        lockLocalDuelXI(rec, config);
+        setRoom({ ...rec.state });
+        return;
+      }
+      void sendAction("duelLockXI", { config });
+    },
+    [isLocalSolo, sendAction]
+  );
+
+  const handleDuelTossCall = useCallback(
+    (decision: "bat" | "bowl") => {
+      if (isLocalSolo) {
+        const rec = localRecordRef.current;
+        if (!rec) return;
+        callLocalDuelToss(rec, decision);
+        setRoom({ ...rec.state });
+        return;
+      }
+      void sendAction("duelTossCall", { decision });
+    },
+    [isLocalSolo, sendAction]
+  );
+
+  const handleDuelNextGame = useCallback(
+    (nextPitch?: PitchCondition) => {
+      if (isLocalSolo) {
+        const rec = localRecordRef.current;
+        if (!rec) return;
+        nextLocalDuelGame(rec, nextPitch);
+        setRoom({ ...rec.state });
+        return;
+      }
+      void sendAction("duelNextGame", { pitchCondition: nextPitch });
+    },
+    [isLocalSolo, sendAction]
+  );
+
+  const handleDuelRematch = useCallback(
+    (format?: "single" | "bo3", pitch?: PitchCondition) => {
+      if (isLocalSolo) {
+        const rec = localRecordRef.current;
+        if (!rec) return;
+        rematchLocalDuel(rec, format, pitch);
+        setRoom({ ...rec.state });
+        return;
+      }
+      void sendAction("duelRematch", { format, pitchCondition: pitch });
+    },
+    [isLocalSolo, sendAction]
+  );
+
+  const handleDuelReset = useCallback(() => {
+    if (isLocalSolo) {
+      const rec = localRecordRef.current;
+      if (!rec) return;
+      resetLocalDuel(rec);
+      setRoom({ ...rec.state });
+      return;
+    }
+    void sendAction("duelReset");
+  }, [isLocalSolo, sendAction]);
 
   const handleConfirmName = (e: React.FormEvent) => {
     e.preventDefault();
@@ -639,8 +731,16 @@ export default function RoomPage({
           room={room}
           mySocketId={clientId}
           myTeamId={myTeamId}
+          reactions={reactions}
           onSaveXI={handleSaveXI}
-          onSaveMatchResult={handleSaveMatchResult}
+          onDuelStart={handleDuelStart}
+          onDuelLockXI={handleDuelLockXI}
+          onDuelTossCall={handleDuelTossCall}
+          onDuelNextGame={handleDuelNextGame}
+          onDuelRematch={handleDuelRematch}
+          onDuelReset={handleDuelReset}
+          onSendChat={handleSendChat}
+          onSendReaction={handleSendReaction}
         />
       )}
     </>

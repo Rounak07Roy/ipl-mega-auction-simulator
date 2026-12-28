@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import {
   Clock,
   Gavel,
+  Loader2,
   RefreshCw,
   ShieldCheck,
   Sparkles,
@@ -18,7 +19,13 @@ import {
   X,
 } from "lucide-react";
 import { IPL_TEAMS_LIST } from "@/lib/teams";
-import { RoomSettings, RoomState, TeamId } from "@/lib/types";
+import {
+  FriendChallenge,
+  FriendSummary,
+  RoomSettings,
+  RoomState,
+  TeamId,
+} from "@/lib/types";
 import { formatINR } from "@/lib/auction-utils";
 import { getClientId } from "@/lib/client-id";
 import {
@@ -27,6 +34,7 @@ import {
   listLocalSoloRooms,
 } from "@/lib/solo-local-engine";
 import { TeamBadge } from "./TeamBadge";
+import { FriendsPanel } from "./FriendsPanel";
 
 export function HomeLobby() {
   const router = useRouter();
@@ -39,6 +47,8 @@ export function HomeLobby() {
   const [purseLakhs, setPurseLakhs] = useState(12000);
   const [rtmCardsPerTeam, setRtmCardsPerTeam] = useState(2);
   const [maxOverseas, setMaxOverseas] = useState(8);
+  const [auctionMode, setAuctionMode] = useState<"full10" | "duel2">("full10");
+  const [myFriendCode, setMyFriendCode] = useState<string>("");
   const [savedRooms, setSavedRooms] = useState<
     {
       code: string;
@@ -52,7 +62,10 @@ export function HomeLobby() {
   >([]);
 
   const [joinCode, setJoinCode] = useState("");
-  const [loadingAction, setLoadingAction] = useState<"create" | "solo" | "join" | null>(null);
+  const [loadingAction, setLoadingAction] = useState<
+    "create" | "solo" | "join" | "challenge" | null
+  >(null);
+  const [loadingText, setLoadingText] = useState<string>("Preparing War Room...");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showSoloModal, setShowSoloModal] = useState(false);
   const [soloTimer, setSoloTimer] = useState(8);
@@ -132,6 +145,11 @@ export function HomeLobby() {
   const handleCreateRoom = async () => {
     setErrorMsg(null);
     setLoadingAction("create");
+    setLoadingText(
+      auctionMode === "duel2"
+        ? "Creating 2-Team Elite 1v1 Duel Room..."
+        : "Creating 10-Team Mega Auction Room..."
+    );
     const cleanName = persistName(playerName);
     const hostClientId = getClientId();
 
@@ -139,9 +157,10 @@ export function HomeLobby() {
       roomName,
       bidTimerSeconds,
       snipeProtection,
-      purseLakhs,
-      rtmCardsPerTeam,
+      purseLakhs: auctionMode === "duel2" ? Math.min(purseLakhs, 10000) : purseLakhs,
+      rtmCardsPerTeam: auctionMode === "duel2" ? 0 : rtmCardsPerTeam,
       squadMode: "standard",
+      auctionMode,
       maxOverseas,
     };
 
@@ -153,6 +172,7 @@ export function HomeLobby() {
           hostClientId,
           hostName: cleanName,
           hostTeamId: selectedTeam,
+          hostFriendCode: myFriendCode || undefined,
           settings,
           soloMode: false,
         }),
@@ -180,9 +200,92 @@ export function HomeLobby() {
     }
   };
 
+  const handleFriendChallenge = async (params: {
+    friend: FriendSummary;
+    auctionMode: "full10" | "duel2";
+    seriesFormat: "single" | "bo3";
+    hostTeamId: TeamId;
+    myFriendCode: string;
+  }) => {
+    setErrorMsg(null);
+    setLoadingAction("challenge");
+    setLoadingText(`Setting up 1v1 Challenge vs ${params.friend.name}...`);
+    const cleanName = persistName(playerName);
+    const hostClientId = getClientId();
+
+    try {
+      const res = await fetch("/api/rooms", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          hostClientId,
+          hostName: cleanName,
+          hostTeamId: params.hostTeamId,
+          hostFriendCode: params.myFriendCode,
+          settings: {
+            roomName: `${cleanName} vs ${params.friend.name} 1v1`,
+            bidTimerSeconds: 10,
+            snipeProtection: false,
+            purseLakhs: params.auctionMode === "duel2" ? 10000 : 12000,
+            rtmCardsPerTeam: params.auctionMode === "duel2" ? 0 : 2,
+            squadMode: "standard",
+            auctionMode: params.auctionMode,
+            seriesFormat: params.seriesFormat,
+            maxOverseas: 8,
+          },
+          soloMode: false,
+        }),
+      });
+      const data = (await res.json()) as {
+        ok: boolean;
+        state?: RoomState;
+        error?: string;
+      };
+      if (!data.ok || !data.state) {
+        setErrorMsg(data.error || "Could not create 1v1 challenge room.");
+        setLoadingAction(null);
+        return;
+      }
+
+      // Send real-time challenge notification to friend's Friends Panel
+      await fetch("/api/friends", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "challenge",
+          clientId: hostClientId,
+          name: cleanName,
+          targetCode: params.friend.friendCode,
+          roomCode: data.state.code,
+          auctionMode: params.auctionMode,
+          seriesFormat: params.seriesFormat,
+        }),
+      }).catch(() => {});
+
+      try {
+        sessionStorage.setItem(
+          `ipl_room_prefetch_${data.state.code}`,
+          JSON.stringify(data.state)
+        );
+      } catch {}
+      router.push(`/room/${data.state.code}`);
+    } catch {
+      setErrorMsg("Network error while sending 1v1 challenge.");
+      setLoadingAction(null);
+    }
+  };
+
+  const handleAcceptFriendChallenge = (ch: FriendChallenge) => {
+    setLoadingAction("join");
+    setLoadingText(`Joining ${ch.fromName}'s 1v1 Room (${ch.roomCode})...`);
+    persistName(playerName);
+    router.push(`/room/${ch.roomCode}`);
+  };
+
   const handleSoloDemo = () => {
     setErrorMsg(null);
     setLoadingAction("solo");
+    setLoadingText(`Launching ${selectedTeam} Solo Arena...`);
     const cleanName = persistName(playerName || "Solo Manager");
     const hostClientId = getClientId();
 
@@ -214,6 +317,7 @@ export function HomeLobby() {
     }
     setErrorMsg(null);
     setLoadingAction("join");
+    setLoadingText(`Entering Room ${cleaned}...`);
     persistName(playerName);
     router.push(`/room/${cleaned}`);
   };
@@ -367,6 +471,47 @@ export function HomeLobby() {
                 <h3 className="text-lg font-bold text-white">Create Multiplayer Auction Room</h3>
               </div>
               <span className="text-xs text-slate-400">Host Controls Included</span>
+            </div>
+
+            {/* Auction Format Toggle (Full 10-Team vs Fast 2-Team 1v1 Duel) */}
+            <div className="mb-5">
+              <label className="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">
+                Auction Format
+              </label>
+              <div className="grid sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setAuctionMode("full10")}
+                  className={`rounded-xl p-3 text-left border transition cursor-pointer ${
+                    auctionMode === "full10"
+                      ? "bg-amber-400/15 border-amber-400 text-white"
+                      : "bg-slate-950/60 border-white/10 text-slate-300 hover:bg-white/5"
+                  }`}
+                >
+                  <div className="text-xs font-extrabold">
+                    Full 10-Team Mega Auction (Recommended)
+                  </div>
+                  <div className="text-[10px] text-slate-400 mt-0.5">
+                    231 IPL stars • Min 18 / Max 25 • Unclaimed teams piloted by Smart AI → 1v1 or Tournament
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAuctionMode("duel2")}
+                  className={`rounded-xl p-3 text-left border transition cursor-pointer ${
+                    auctionMode === "duel2"
+                      ? "bg-emerald-500/18 border-emerald-400 text-white"
+                      : "bg-slate-950/60 border-white/10 text-slate-300 hover:bg-white/5"
+                  }`}
+                >
+                  <div className="text-xs font-extrabold">
+                    Fast 2-Team Elite 1v1 Duel
+                  </div>
+                  <div className="text-[10px] text-slate-400 mt-0.5">
+                    Top 55 IPL superstars • Just You vs 1 Friend (0 AI teams) • Quick 15–18 player draft → Live 1v1
+                  </div>
+                </button>
+              </div>
             </div>
 
             {/* Identity Row */}
@@ -533,7 +678,11 @@ export function HomeLobby() {
                     Official Squad Rules
                   </label>
                   <div className="rounded-lg p-2.5 bg-sky-500/12 border border-sky-400/35 text-white">
-                    <div className="text-xs font-bold">Min 18 / Max 25 Players per Team</div>
+                    <div className="text-xs font-bold">
+                      {auctionMode === "duel2"
+                        ? "Min 15 / Max 18 Players (2-Team Elite 55 Pool)"
+                        : "Min 18 / Max 25 Players per Team"}
+                    </div>
                     <div className="text-[10px] text-slate-300 mt-0.5">
                       Budget reserve automatically protects ₹30L per remaining required slot.
                     </div>
@@ -593,8 +742,16 @@ export function HomeLobby() {
             </button>
           </section>
 
-          {/* Right Column: Join Room + Game Highlights */}
+          {/* Right Column: Friends Online 1v1 + Join Room + Saved Games */}
           <div className="lg:col-span-4 space-y-6">
+            <FriendsPanel
+              playerName={playerName}
+              selectedTeam={selectedTeam}
+              onChallengeCreated={handleFriendChallenge}
+              onAcceptChallenge={(ch) => handleAcceptFriendChallenge(ch)}
+              onProfileLoaded={(fc) => setMyFriendCode(fc)}
+            />
+
             <section className="glass-panel rounded-2xl p-6">
               <div className="flex items-center gap-2.5 border-b border-white/10 pb-4 mb-5">
                 <Users className="h-5 w-5 text-emerald-400" />
@@ -721,6 +878,21 @@ export function HomeLobby() {
           </div>
         </div>
       </main>
+
+      {/* Full-Screen Broadcast Starting / Transition Loader Overlay */}
+      {loadingAction !== null && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/85 backdrop-blur-md p-4">
+          <div className="glass-panel-gold rounded-2xl px-8 py-7 text-center max-w-sm w-full shadow-2xl">
+            <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-400/20 border border-amber-400/50 text-amber-300">
+              <Loader2 className="h-8 w-8 animate-spin" />
+            </div>
+            <h3 className="text-lg font-extrabold text-white">{loadingText}</h3>
+            <p className="text-xs text-slate-400 mt-1.5">
+              Syncing live auction room &amp; squads — hang tight!
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* Solo / Demo Mode Confirm Name & Franchise Modal */}
       {showSoloModal && (

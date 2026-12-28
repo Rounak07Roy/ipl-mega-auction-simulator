@@ -20,6 +20,7 @@ export async function POST(req: NextRequest) {
       hostClientId: string;
       hostName: string;
       hostTeamId: TeamId;
+      hostFriendCode?: string;
       settings?: Partial<RoomSettings>;
       soloMode?: boolean;
     };
@@ -35,6 +36,7 @@ export async function POST(req: NextRequest) {
       hostClientId: body.hostClientId,
       hostName: body.hostName || "Captain",
       hostTeamId: body.hostTeamId,
+      hostFriendCode: body.hostFriendCode,
       settings: body.settings,
       soloMode: Boolean(body.soloMode),
     });

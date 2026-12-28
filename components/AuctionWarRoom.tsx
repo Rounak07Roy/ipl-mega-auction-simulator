@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import {
   Activity,
   Bot,
@@ -10,6 +11,7 @@ import {
   Flame,
   Gavel,
   Globe2,
+  Home,
   ListOrdered,
   MessageSquare,
   Pause,
@@ -261,6 +263,14 @@ export function AuctionWarRoom({
       <header className="sticky top-0 z-30 border-b border-white/10 bg-slate-950/85 backdrop-blur-xl">
         <div className="mx-auto max-w-[1600px] px-3 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex items-center gap-3">
+            <Link
+              href="/"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-white/8 hover:bg-white/15 border border-white/15 px-2 py-1 text-xs font-bold text-slate-200 transition"
+              title="Back to Homepage"
+            >
+              <Home className="h-3.5 w-3.5 text-amber-400" />
+              <span className="hidden xl:inline">Home</span>
+            </Link>
             <div className="flex items-center gap-2">
               <span
                 className={`h-2.5 w-2.5 rounded-full ${

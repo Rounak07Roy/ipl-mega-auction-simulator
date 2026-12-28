@@ -3,6 +3,7 @@ import {
   BoughtPlayer,
   ChatMessage,
   GavelEvent,
+  PitchCondition,
   Player,
   PlayingXIConfig,
   ReactionEvent,
@@ -33,6 +34,46 @@ import {
   saveStoredRoom,
   ServerlessRoomRecord,
 } from "./room-store";
+import {
+  advanceDuelNextGame,
+  lockDuelXIForTeam,
+  startLiveDuel,
+  submitDuelTossDecision,
+} from "./duel-engine";
+import { recordFriendH2H } from "./friends-store";
+
+function activeTeams(record: ServerlessRoomRecord): RoomTeamState[] {
+  const list = Object.values(record.state.teams).filter(
+    (t) => t.controllerType !== "unclaimed"
+  );
+  return list.length > 0 ? list : Object.values(record.state.teams);
+}
+
+/**
+ * Curated 55-player Elite Superstars pool for Fast 2-Team 1v1 Duel mode.
+ * Ensures a balanced mix of Batters, WKs, All-Rounders, Fast Bowlers, and Spinners.
+ */
+function buildEliteDuelPool(allPlayers: Player[]): Player[] {
+  const score = (p: Player) =>
+    p.recentFormRating * 0.6 + p.iplLegacyRating * 0.4 + (p.auctionSet === "Marquee" ? 6 : 0);
+
+  const byRole = (role: Player["role"], count: number) =>
+    allPlayers
+      .filter((p) => p.role === role)
+      .sort((a, b) => score(b) - score(a))
+      .slice(0, count);
+
+  const picked = [
+    ...byRole("Batter", 15),
+    ...byRole("Wicketkeeper", 7),
+    ...byRole("All-Rounder", 13),
+    ...byRole("Fast Bowler", 12),
+    ...byRole("Spinner", 8),
+  ];
+
+  // Order by auction set using existing builder
+  return buildAuctionOrderPool(picked);
+}
 
 const RTM_DECISION_MS = 10000;
 const GAVEL_DURATION_MS = 2400;
@@ -136,13 +177,14 @@ function completeAuctionInternal(record: ServerlessRoomRecord, reason: string) {
 }
 
 function advanceToNextPlayerInternal(record: ServerlessRoomRecord, now: number) {
-  const allFull = Object.values(record.state.teams).every(
+  const participating = activeTeams(record);
+  const allFull = participating.every(
     (t) => t.squad.length >= record.state.settings.maxSquadSize
   );
   if (allFull) {
     completeAuctionInternal(
       record,
-      "All 10 franchises have completed their full squads!"
+      "All franchises have completed their full squads!"
     );
     return;
   }
@@ -150,7 +192,7 @@ function advanceToNextPlayerInternal(record: ServerlessRoomRecord, now: number) 
   record.state.currentPlayerIndex++;
 
   if (record.state.currentPlayerIndex >= record.pool.length) {
-    const anyUnderMin = Object.values(record.state.teams).some(
+    const anyUnderMin = participating.some(
       (t) => t.squad.length < record.state.settings.minSquadSize
     );
     if (
@@ -255,7 +297,7 @@ function finalizeSaleInternal(
     })
   );
   record.state.bidHistory = record.state.bidHistory.slice(0, 45);
-  record.state.canUnlockPostAuction = Object.values(record.state.teams).every(
+  record.state.canUnlockPostAuction = activeTeams(record).every(
     (t) => t.squad.length >= record.state.settings.minSquadSize
   );
 }
@@ -782,6 +824,7 @@ export async function createServerlessRoom(params: {
   hostClientId: string;
   hostName: string;
   hostTeamId: TeamId;
+  hostFriendCode?: string;
   settings?: Partial<RoomSettings>;
   soloMode?: boolean;
 }): Promise<ServerlessRoomRecord> {
@@ -793,15 +836,25 @@ export async function createServerlessRoom(params: {
   }
 
   const dataset = loadPlayersDataset();
-  const pool = buildAuctionOrderPool(dataset.players);
   const partial = params.settings || {};
+  const auctionMode: "full10" | "duel2" =
+    partial.auctionMode === "duel2" ? "duel2" : "full10";
+  const seriesFormat: "single" | "bo3" =
+    partial.seriesFormat === "bo3" ? "bo3" : "single";
+
+  const pool =
+    auctionMode === "duel2"
+      ? buildEliteDuelPool(dataset.players)
+      : buildAuctionOrderPool(dataset.players);
 
   const settings: RoomSettings = {
     roomName: (
       partial.roomName ||
-      (params.soloMode
-        ? `${params.hostTeamId} Solo Mega Auction`
-        : "IPL Mega Auction 2027")
+      (auctionMode === "duel2"
+        ? `${params.hostTeamId} 1v1 Elite Duel`
+        : params.soloMode
+          ? `${params.hostTeamId} Solo Mega Auction`
+          : "IPL Mega Auction 2027")
     )
       .trim()
       .slice(0, 48),
@@ -815,15 +868,20 @@ export async function createServerlessRoom(params: {
     snipeProtection: Boolean(partial.snipeProtection),
     purseLakhs: Math.max(
       4000,
-      Math.min(25000, Math.round(partial.purseLakhs ?? 12000))
+      Math.min(
+        25000,
+        Math.round(partial.purseLakhs ?? (auctionMode === "duel2" ? 10000 : 12000))
+      )
     ),
-    rtmCardsPerTeam: Math.min(
-      3,
-      Math.max(0, Math.round(partial.rtmCardsPerTeam ?? 2))
-    ),
+    rtmCardsPerTeam:
+      auctionMode === "duel2"
+        ? 0
+        : Math.min(3, Math.max(0, Math.round(partial.rtmCardsPerTeam ?? 2))),
     squadMode: "standard",
-    minSquadSize: 18,
-    maxSquadSize: 25,
+    auctionMode,
+    seriesFormat,
+    minSquadSize: auctionMode === "duel2" ? 15 : 18,
+    maxSquadSize: auctionMode === "duel2" ? 18 : 25,
     maxOverseas: Math.min(
       8,
       Math.max(4, Math.round(partial.maxOverseas ?? 8))
@@ -862,13 +920,17 @@ export async function createServerlessRoom(params: {
       }),
     ],
     chatMessages: [],
-    upcomingQueue: pool.slice(0, 12),
+    upcomingQueue: pool.slice(0, 6),
     totalPlayersInPool: pool.length,
     soldCount: 0,
     unsoldCount: 0,
     unsoldPlayers: [],
     lastGavel: null,
     playingXIs: {},
+    liveDuel: null,
+    teamFriendCodes: params.hostFriendCode
+      ? { [params.hostTeamId]: params.hostFriendCode.trim().toUpperCase() }
+      : {},
     canUnlockPostAuction: false,
     createdAt: now,
     updatedAt: now,
@@ -973,10 +1035,18 @@ export async function executeRoomAction(
         break;
       }
       record.participants[clientId] = playerName;
+      const friendCode =
+        typeof payload.friendCode === "string"
+          ? payload.friendCode.trim().toUpperCase()
+          : "";
       for (const t of Object.values(record.state.teams)) {
         if (t.socketId === clientId) {
           t.connected = true;
           t.managerName = playerName;
+          if (friendCode) {
+            if (!record.state.teamFriendCodes) record.state.teamFriendCodes = {};
+            record.state.teamFriendCodes[t.teamId] = friendCode;
+          }
           break;
         }
       }
@@ -990,6 +1060,10 @@ export async function executeRoomAction(
         break;
       }
       record.participants[clientId] = playerName;
+      const friendCode =
+        typeof payload.friendCode === "string"
+          ? payload.friendCode.trim().toUpperCase()
+          : "";
       const teamId = payload.teamId as TeamId;
       const target = record.state.teams[teamId];
       if (!target) {
@@ -1026,6 +1100,10 @@ export async function executeRoomAction(
       target.managerName = playerName;
       target.socketId = clientId;
       target.connected = true;
+      if (friendCode) {
+        if (!record.state.teamFriendCodes) record.state.teamFriendCodes = {};
+        record.state.teamFriendCodes[teamId] = friendCode;
+      }
       record.state.bidHistory.unshift(
         makeLog({
           type: "system",
@@ -1044,6 +1122,31 @@ export async function executeRoomAction(
       }
       if (record.state.phase !== "lobby") {
         error = "Auction has already started.";
+        break;
+      }
+      if (record.state.settings.auctionMode === "duel2") {
+        const humans = Object.values(record.state.teams).filter(
+          (t) => t.controllerType === "human"
+        );
+        if (humans.length < 2) {
+          // If only 1 human joined, add 1 AI rival so solo testing works cleanly
+          const rival = Object.values(record.state.teams).find(
+            (t) => t.controllerType === "unclaimed"
+          );
+          if (rival) {
+            rival.controllerType = "ai";
+            rival.managerName = `${rival.teamId} AI Rival`;
+            rival.connected = true;
+          }
+        }
+        record.state.phase = "live";
+        record.state.bidHistory.unshift(
+          makeLog({
+            type: "system",
+            message: `1v1 ELITE DUEL LIVE! Head-to-head draft over ${record.pool.length} IPL superstars.`,
+          })
+        );
+        advanceToNextPlayerInternal(record, now);
         break;
       }
       let aiCount = 0;
@@ -1282,7 +1385,7 @@ export async function executeRoomAction(
 
       const simPlayer = (player: Player, allowDiscountBase: boolean) => {
         const valuations: { teamId: TeamId; val: number }[] = [];
-        for (const team of Object.values(record.state.teams)) {
+        for (const team of activeTeams(record)) {
           const eff = allowDiscountBase
             ? { ...player, basePrice: Math.min(player.basePrice, 30) }
             : player;
@@ -1336,7 +1439,7 @@ export async function executeRoomAction(
 
       for (const p of remaining) {
         if (
-          Object.values(record.state.teams).every(
+          activeTeams(record).every(
             (t) => t.squad.length >= record.state.settings.minSquadSize
           )
         ) {
@@ -1346,7 +1449,7 @@ export async function executeRoomAction(
       }
       for (const p of fallbackPool) {
         if (
-          Object.values(record.state.teams).every(
+          activeTeams(record).every(
             (t) => t.squad.length >= record.state.settings.minSquadSize
           )
         ) {
@@ -1407,6 +1510,123 @@ export async function executeRoomAction(
       if (payload.match) {
         record.state.latestMatch = payload.match as RoomState["latestMatch"];
       }
+      break;
+    }
+
+    case "duelStart": {
+      const teamA = payload.teamA as TeamId;
+      const teamB = payload.teamB as TeamId;
+      const format = payload.format === "bo3" ? "bo3" : "single";
+      const pitch = (payload.pitchCondition as PitchCondition) || "dew";
+      if (!teamA || !teamB || teamA === teamB) {
+        error = "Select two different franchises for a 1v1 showdown.";
+        break;
+      }
+      record.state.liveDuel = startLiveDuel(
+        record.state,
+        teamA,
+        teamB,
+        format,
+        pitch
+      );
+      break;
+    }
+
+    case "duelLockXI": {
+      const duel = record.state.liveDuel;
+      if (!duel || duel.stage !== "xi_lock") {
+        error = "No active Secret XI Lock-In window.";
+        break;
+      }
+      const config = payload.config as PlayingXIConfig;
+      if (!config || (config.teamId !== duel.teamA && config.teamId !== duel.teamB)) {
+        error = "Invalid franchise for this 1v1 showdown.";
+        break;
+      }
+      const t = record.state.teams[config.teamId];
+      if (t.controllerType === "human" && t.socketId !== clientId && record.state.hostSocketId !== clientId) {
+        error = "You can only lock your own franchise's Playing XI.";
+        break;
+      }
+      record.state.liveDuel = lockDuelXIForTeam(
+        record.state,
+        duel,
+        config.teamId,
+        config
+      );
+      break;
+    }
+
+    case "duelTossCall": {
+      const duel = record.state.liveDuel;
+      if (!duel || duel.stage !== "toss_decision" || !duel.tossWinner) {
+        error = "Toss decision is not open right now.";
+        break;
+      }
+      const winTeam = record.state.teams[duel.tossWinner];
+      if (
+        winTeam.controllerType === "human" &&
+        winTeam.socketId !== clientId &&
+        record.state.hostSocketId !== clientId
+      ) {
+        error = `Only ${duel.tossWinner} can call Bat or Bowl!`;
+        break;
+      }
+      const decision = payload.decision === "bat" ? "bat" : "bowl";
+      const updated = submitDuelTossDecision(record.state, duel, decision);
+      record.state.liveDuel = updated;
+
+      // Record lifetime H2H win/loss between linked friends when series completes!
+      if (
+        updated.stage === "series_complete" &&
+        !updated.h2hRecorded &&
+        record.state.teamFriendCodes
+      ) {
+        const winnerTeam =
+          updated.winsA >= updated.winsB ? updated.teamA : updated.teamB;
+        const loserTeam =
+          winnerTeam === updated.teamA ? updated.teamB : updated.teamA;
+        const winCode = record.state.teamFriendCodes[winnerTeam];
+        const loseCode = record.state.teamFriendCodes[loserTeam];
+        if (winCode && loseCode) {
+          updated.h2hRecorded = true;
+          void recordFriendH2H(winCode, loseCode);
+        }
+      }
+      break;
+    }
+
+    case "duelNextGame": {
+      const duel = record.state.liveDuel;
+      if (!duel || duel.stage !== "live_match") {
+        error = "Cannot advance to next game right now.";
+        break;
+      }
+      const nextPitch = payload.pitchCondition as PitchCondition | undefined;
+      record.state.liveDuel = advanceDuelNextGame(record.state, duel, nextPitch);
+      break;
+    }
+
+    case "duelRematch": {
+      const duel = record.state.liveDuel;
+      if (!duel) {
+        error = "No active 1v1 showdown to rematch.";
+        break;
+      }
+      const format = payload.format === "bo3" ? "bo3" : duel.format;
+      const pitch = (payload.pitchCondition as PitchCondition) || duel.pitchCondition;
+      record.state.liveDuel = startLiveDuel(
+        record.state,
+        duel.teamA,
+        duel.teamB,
+        format,
+        pitch
+      );
+      break;
+    }
+
+    case "duelReset": {
+      record.state.liveDuel = null;
       break;
     }
 

@@ -454,3 +454,78 @@ export async function listStoredRooms(limit = MAX_SAVED_ROOMS): Promise<
 export function isRedisConfigured(): boolean {
   return USE_TCP_REDIS || USE_UPSTASH_REST;
 }
+
+// --- Shared Generic KV Helpers (used by Friends Store & H2H Profiles) ---
+const globalKV = globalThis as unknown as {
+  __iplGenericKV?: Map<string, string>;
+};
+const memKV = globalKV.__iplGenericKV ?? new Map<string, string>();
+globalKV.__iplGenericKV = memKV;
+
+export async function kvGet(key: string): Promise<string | null> {
+  if (USE_TCP_REDIS) {
+    try {
+      const client = await getTcpRedisClient();
+      const val = await withTimeout(client.get(key));
+      if (val !== null) {
+        memKV.set(key, val);
+        return val;
+      }
+      return null;
+    } catch {
+      resetTcpRedisClient();
+    }
+  } else if (USE_UPSTASH_REST) {
+    try {
+      const val = (await withTimeout(upstashCommand(["GET", key]))) as
+        | string
+        | null;
+      if (val !== null) {
+        memKV.set(key, val);
+        return val;
+      }
+      return null;
+    } catch {}
+  }
+  return memKV.get(key) ?? null;
+}
+
+export async function kvSet(
+  key: string,
+  value: string,
+  ttlSeconds = 60 * 60 * 24 * 30
+): Promise<void> {
+  memKV.set(key, value);
+  if (USE_TCP_REDIS) {
+    try {
+      const client = await getTcpRedisClient();
+      await withTimeout(client.set(key, value, { EX: ttlSeconds }));
+      return;
+    } catch {
+      resetTcpRedisClient();
+    }
+  } else if (USE_UPSTASH_REST) {
+    try {
+      await withTimeout(upstashCommand(["SET", key, value, "EX", ttlSeconds]));
+      return;
+    } catch {}
+  }
+}
+
+export async function kvDel(key: string): Promise<void> {
+  memKV.delete(key);
+  if (USE_TCP_REDIS) {
+    try {
+      const client = await getTcpRedisClient();
+      await withTimeout(client.del(key));
+      return;
+    } catch {
+      resetTcpRedisClient();
+    }
+  } else if (USE_UPSTASH_REST) {
+    try {
+      await withTimeout(upstashCommand(["DEL", key]));
+      return;
+    } catch {}
+  }
+}

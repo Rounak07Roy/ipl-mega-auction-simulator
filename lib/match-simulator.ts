@@ -968,6 +968,8 @@ export interface SimulateMatchInput {
   venue?: string;
   label?: string;
   stage?: MatchResult["stage"];
+  forcedTossWinner?: TeamId;
+  forcedTossDecision?: "bat" | "bowl";
 }
 
 export function simulateT20Match(input: SimulateMatchInput): MatchResult {
@@ -976,14 +978,24 @@ export function simulateT20Match(input: SimulateMatchInput): MatchResult {
   const xiB = resolveXI(teamB, input.squadB, input.xiB);
 
   const venue = input.venue || IPL_TEAMS[teamA].homeVenue;
-  const tossWinner: TeamId = Math.random() < 0.5 ? teamA : teamB;
+  const tossWinner: TeamId =
+    input.forcedTossWinner === teamA || input.forcedTossWinner === teamB
+      ? input.forcedTossWinner
+      : Math.random() < 0.5
+        ? teamA
+        : teamB;
   const tossLoser: TeamId = tossWinner === teamA ? teamB : teamA;
 
   let bowlProb = 0.6;
   if (condition === "dew") bowlProb = 0.92;
   else if (condition === "seam") bowlProb = 0.78;
   else if (condition === "spin") bowlProb = 0.32;
-  const tossDecision: "bat" | "bowl" = Math.random() < bowlProb ? "bowl" : "bat";
+  const tossDecision: "bat" | "bowl" =
+    input.forcedTossDecision === "bat" || input.forcedTossDecision === "bowl"
+      ? input.forcedTossDecision
+      : Math.random() < bowlProb
+        ? "bowl"
+        : "bat";
 
   const batFirst = tossDecision === "bat" ? tossWinner : tossLoser;
   const batSecond = batFirst === teamA ? teamB : teamA;

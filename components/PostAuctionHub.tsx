@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import confetti from "canvas-confetti";
 import {
   ArrowDown,
@@ -13,8 +14,8 @@ import {
   Download,
   Flame,
   Globe2,
+  Home,
   Play,
-  Radio,
   RefreshCw,
   Shield,
   Sparkles,
@@ -30,13 +31,14 @@ import {
   MatchResult,
   PitchCondition,
   PlayingXIConfig,
+  ReactionEvent,
   RoomState,
   TeamId,
   TournamentResult,
 } from "@/lib/types";
 import { IPL_TEAMS, TEAM_IDS } from "@/lib/teams";
 import { selectOptimalPlayingXI } from "@/lib/ai-bidder";
-import { PITCH_CONDITIONS, simulateT20Match } from "@/lib/match-simulator";
+import { PITCH_CONDITIONS } from "@/lib/match-simulator";
 import { simulateFullTournament } from "@/lib/tournament-engine";
 import { generateAuctionReportCard } from "@/lib/auction-grades";
 import { formatINR, getCountryFlag } from "@/lib/auction-utils";
@@ -48,25 +50,52 @@ import {
 } from "@/lib/export-card";
 import { TeamBadge } from "./TeamBadge";
 import { MatchScorecardView } from "./MatchScorecardView";
+import { LiveDuelArena } from "./LiveDuelArena";
 
 interface PostAuctionHubProps {
   room: RoomState;
   mySocketId: string;
   myTeamId: TeamId | null;
+  reactions: ReactionEvent[];
   onSaveXI: (config: PlayingXIConfig) => void;
-  onSaveMatchResult: (match: MatchResult) => void;
+  onDuelStart: (
+    teamA: TeamId,
+    teamB: TeamId,
+    format: "single" | "bo3",
+    pitchCondition: PitchCondition
+  ) => void;
+  onDuelLockXI: (config: PlayingXIConfig) => void;
+  onDuelTossCall: (decision: "bat" | "bowl") => void;
+  onDuelNextGame: (nextPitch?: PitchCondition) => void;
+  onDuelRematch: (format?: "single" | "bo3", pitch?: PitchCondition) => void;
+  onDuelReset: () => void;
+  onSendChat: (text: string) => void;
+  onSendReaction: (emoji: string) => void;
 }
 
 export function PostAuctionHub({
   room,
   mySocketId,
   myTeamId,
+  reactions,
   onSaveXI,
-  onSaveMatchResult,
+  onDuelStart,
+  onDuelLockXI,
+  onDuelTossCall,
+  onDuelNextGame,
+  onDuelRematch,
+  onDuelReset,
+  onSendChat,
+  onSendReaction,
 }: PostAuctionHubProps) {
   const isHost = room.hostSocketId === mySocketId;
   const [activeTab, setActiveTab] = useState<"xi" | "1v1" | "tournament" | "grades">("xi");
   const reportCard = useMemo(() => generateAuctionReportCard(room), [room]);
+
+  const activeTeamIds = useMemo(() => {
+    const drafted = TEAM_IDS.filter((id) => room.teams[id].squad.length > 0);
+    return drafted.length >= 2 ? drafted : TEAM_IDS;
+  }, [room.teams]);
 
   // --- Playing XI Editor State ---
   const [editingTeamId, setEditingTeamId] = useState<TeamId>(myTeamId || "CSK");
@@ -174,67 +203,23 @@ export function PostAuctionHub({
     setTimeout(() => setSavedNotice(false), 2400);
   };
 
-  // --- 1v1 Match Simulator State (Synced across all humans in the room!) ---
-  const [matchTeamA, setMatchTeamA] = useState<TeamId>(myTeamId || "CSK");
-  const [matchTeamB, setMatchTeamB] = useState<TeamId>(
-    myTeamId === "MI" ? "CSK" : "MI"
-  );
-  const [pitchCondition, setPitchCondition] = useState<PitchCondition>("dew");
-  const [suspenseMode, setSuspenseMode] = useState(true);
-  const [localMatchResult, setLocalMatchResult] = useState<MatchResult | null>(
-    room.latestMatch ?? null
-  );
+  // --- Live Online 1v1 Notification Sync ---
   const [hasUnseenSyncedMatch, setHasUnseenSyncedMatch] = useState(false);
-  const lastSeenMatchIdRef = useRef<string | null>(room.latestMatch?.id ?? null);
+  const lastSeenDuelIdRef = useRef<string | null>(room.liveDuel?.id ?? null);
 
-  // Sync incoming 1v1 match simulated by any other human in the room!
   useEffect(() => {
-    const synced = room.latestMatch;
-    if (!synced) return;
-    if (synced.id !== lastSeenMatchIdRef.current) {
-      lastSeenMatchIdRef.current = synced.id;
-      setLocalMatchResult(synced);
-      setMatchTeamA(synced.teamA);
-      setMatchTeamB(synced.teamB);
-      setPitchCondition(synced.condition);
-      // If this match involves my franchise, jump straight to 1v1 view so both humans watch together!
-      if (myTeamId && (synced.teamA === myTeamId || synced.teamB === myTeamId)) {
+    const duel = room.liveDuel;
+    if (!duel) return;
+    if (duel.id !== lastSeenDuelIdRef.current) {
+      lastSeenDuelIdRef.current = duel.id;
+      if (myTeamId && (duel.teamA === myTeamId || duel.teamB === myTeamId)) {
         setActiveTab("1v1");
         setHasUnseenSyncedMatch(false);
       } else if (activeTab !== "1v1") {
         setHasUnseenSyncedMatch(true);
       }
     }
-  }, [room.latestMatch, myTeamId, activeTab]);
-
-  const displayedMatch = localMatchResult ?? room.latestMatch ?? null;
-
-  const handleRun1v1 = () => {
-    if (matchTeamA === matchTeamB) return;
-    const xiA =
-      matchTeamA === editingTeamId && draftXI.playerIds.length === 11
-        ? draftXI
-        : room.playingXIs[matchTeamA];
-    const xiB =
-      matchTeamB === editingTeamId && draftXI.playerIds.length === 11
-        ? draftXI
-        : room.playingXIs[matchTeamB];
-
-    const res = simulateT20Match({
-      teamA: matchTeamA,
-      teamB: matchTeamB,
-      squadA: room.teams[matchTeamA].squad,
-      squadB: room.teams[matchTeamB].squad,
-      xiA,
-      xiB,
-      condition: pitchCondition,
-      label: "1v1 Exhibition Showdown",
-      stage: "exhibition",
-    });
-    lastSeenMatchIdRef.current = res.id;
-    setLocalMatchResult(res);
-    onSaveMatchResult(res);
-  };
+  }, [room.liveDuel, myTeamId, activeTab]);
 
   // --- Full 10-Team IPL Tournament State ---
   const [tournamentFormat, setTournamentFormat] = useState<"single" | "double">("single");
@@ -276,19 +261,26 @@ export function PostAuctionHub({
       {/* Top Broadcast Hub Header */}
       <header className="sticky top-0 z-30 border-b border-white/10 bg-slate-950/85 backdrop-blur-xl">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-amber-400 to-amber-600 text-slate-950 shadow-lg">
+          <Link
+            href="/"
+            className="group flex items-center gap-3 rounded-xl pr-2 py-1 hover:bg-white/6 transition"
+            title="Return to Homepage"
+          >
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-amber-400 to-amber-600 text-slate-950 shadow-lg group-hover:scale-105 transition-transform">
               <Trophy className="h-5 w-5" />
             </div>
             <div>
-              <h1 className="text-lg font-extrabold text-white tracking-tight leading-none">
-                POST-AUCTION <span className="text-amber-400">SIMULATION HUB</span>
+              <h1 className="text-lg font-extrabold text-white tracking-tight leading-none flex items-center gap-1.5 group-hover:text-amber-200 transition">
+                <span>
+                  POST-AUCTION <span className="text-amber-400">SIMULATION HUB</span>
+                </span>
+                <Home className="h-3.5 w-3.5 text-slate-400 group-hover:text-amber-300 transition" />
               </h1>
               <p className="text-[11px] text-slate-400 mt-0.5">
-                {room.settings.roomName} • Room {room.code} • All 10 Franchises Drafted
+                {room.settings.roomName} • Room {room.code} • Click to go Home
               </p>
             </div>
-          </div>
+          </Link>
 
           {/* 4 Main Navigation Tabs */}
           <div className="flex flex-wrap rounded-xl bg-slate-900/90 border border-white/10 p-1 gap-1">
@@ -348,7 +340,7 @@ export function PostAuctionHub({
           <div className="space-y-6">
             {/* Team Selector Ribbon */}
             <div className="flex items-center gap-2 overflow-x-auto pb-2">
-              {TEAM_IDS.map((id) => {
+              {activeTeamIds.map((id) => {
                 const active = editingTeamId === id;
                 const isMine = myTeamId === id;
                 return (
@@ -672,143 +664,28 @@ export function PostAuctionHub({
           </div>
         )}
 
-        {/* ================= TAB 2: 1v1 MATCH SIMULATOR ================= */}
+        {/* ================= TAB 2: LIVE ONLINE 1v1 SHOWDOWN ================= */}
         {activeTab === "1v1" && (
-          <div className="space-y-6">
-            <div className="glass-panel rounded-2xl p-6">
-              <div className="grid lg:grid-cols-12 gap-5 items-end">
-                {/* Team A */}
-                <div className="lg:col-span-3">
-                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">
-                    Home Franchise
-                  </label>
-                  <select
-                    value={matchTeamA}
-                    onChange={(e) => setMatchTeamA(e.target.value as TeamId)}
-                    className="w-full rounded-xl bg-slate-950 border border-white/15 px-3.5 py-2.5 text-sm font-bold text-white focus:border-sky-400 focus:outline-none"
-                  >
-                    {TEAM_IDS.map((id) => (
-                      <option key={id} value={id}>
-                        {id} — {IPL_TEAMS[id].name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                {/* Team B */}
-                <div className="lg:col-span-3">
-                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">
-                    Away Franchise
-                  </label>
-                  <select
-                    value={matchTeamB}
-                    onChange={(e) => setMatchTeamB(e.target.value as TeamId)}
-                    className="w-full rounded-xl bg-slate-950 border border-white/15 px-3.5 py-2.5 text-sm font-bold text-white focus:border-amber-400 focus:outline-none"
-                  >
-                    {TEAM_IDS.map((id) => (
-                      <option key={id} value={id}>
-                        {id} — {IPL_TEAMS[id].name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                {/* Venue / Pitch Condition */}
-                <div className="lg:col-span-3">
-                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">
-                    Pitch &amp; Conditions
-                  </label>
-                  <select
-                    value={pitchCondition}
-                    onChange={(e) => setPitchCondition(e.target.value as PitchCondition)}
-                    className="w-full rounded-xl bg-slate-950 border border-white/15 px-3.5 py-2.5 text-sm font-bold text-white focus:border-emerald-400 focus:outline-none"
-                  >
-                    {(Object.keys(PITCH_CONDITIONS) as PitchCondition[]).map((k) => (
-                      <option key={k} value={k}>
-                        {PITCH_CONDITIONS[k].label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                {/* Simulate Button */}
-                <div className="lg:col-span-3 space-y-2">
-                  <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={suspenseMode}
-                      onChange={(e) => setSuspenseMode(e.target.checked)}
-                      className="accent-amber-400"
-                    />
-                    Suspenseful 5-Over Checkpoint Reveal
-                  </label>
-                  <button
-                    onClick={handleRun1v1}
-                    disabled={matchTeamA === matchTeamB}
-                    className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-400 hover:from-emerald-400 hover:to-teal-300 disabled:opacity-40 text-slate-950 font-extrabold py-3 px-5 text-sm shadow-lg shadow-emerald-500/20 transition cursor-pointer"
-                  >
-                    <Swords className="h-4 w-4" />
-                    Simulate 20-Over T20 Match
-                  </button>
-                </div>
-              </div>
-              {matchTeamA === matchTeamB && (
-                <p className="mt-2 text-xs text-rose-400">
-                  Select two different franchises to simulate a match.
-                </p>
-              )}
-
-              {/* Broadcast Face-Off Preview Strip */}
-              {matchTeamA !== matchTeamB && (
-                <div className="mt-5 pt-4 border-t border-white/10 flex flex-wrap items-center justify-between gap-4">
-                  <div className="flex items-center gap-3">
-                    <TeamBadge teamId={matchTeamA} size={40} />
-                    <span className="text-sm font-extrabold text-white">
-                      {IPL_TEAMS[matchTeamA].shortName}
-                    </span>
-                    <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[10px] font-extrabold uppercase text-amber-300">
-                      VS
-                    </span>
-                    <span className="text-sm font-extrabold text-white">
-                      {IPL_TEAMS[matchTeamB].shortName}
-                    </span>
-                    <TeamBadge teamId={matchTeamB} size={40} />
-                  </div>
-                  <div className="text-xs text-slate-400">
-                    <strong className="text-sky-300">{IPL_TEAMS[matchTeamA].homeVenue}</strong> •{" "}
-                    {PITCH_CONDITIONS[pitchCondition].description}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {displayedMatch ? (
-              <div className="space-y-3">
-                {room.latestMatch && room.latestMatch.id === displayedMatch.id && (
-                  <div className="inline-flex items-center gap-2 rounded-full bg-emerald-500/15 border border-emerald-400/35 px-3.5 py-1 text-[11px] font-bold text-emerald-200">
-                    <Radio className="h-3.5 w-3.5 text-emerald-400 animate-pulse" />
-                    Synced Live Across Room — Both managers see this exact 1v1 match!
-                  </div>
-                )}
-                <MatchScorecardView
-                  match={displayedMatch}
-                  animateCheckpoints={suspenseMode}
-                />
-              </div>
-            ) : (
-              <div className="glass-panel rounded-2xl p-12 text-center">
-                <Swords className="h-12 w-12 text-emerald-400/70 mx-auto mb-3" />
-                <h3 className="text-lg font-bold text-white">
-                  Head-to-Head T20 Broadcast Simulator
-                </h3>
-                <p className="text-xs text-slate-400 max-w-md mx-auto mt-1.5">
-                  Choose any two drafted franchises and pitch conditions above to watch a full
-                  20-over match unfold with toss analysis, 5-over checkpoints, full scorecards, and
-                  tactical breakdowns.
-                </p>
-              </div>
-            )}
-          </div>
+          <LiveDuelArena
+            room={room}
+            mySocketId={mySocketId}
+            myTeamId={myTeamId}
+            reactions={reactions}
+            draftXI={draftXI}
+            editingTeamId={editingTeamId}
+            onGoToXIEditor={(tid) => {
+              handleSelectEditTeam(tid);
+              setActiveTab("xi");
+            }}
+            onDuelStart={onDuelStart}
+            onDuelLockXI={onDuelLockXI}
+            onDuelTossCall={onDuelTossCall}
+            onDuelNextGame={onDuelNextGame}
+            onDuelRematch={onDuelRematch}
+            onDuelReset={onDuelReset}
+            onSendChat={onSendChat}
+            onSendReaction={onSendReaction}
+          />
         )}
 
         {/* ================= TAB 3: FULL 10-TEAM IPL TOURNAMENT ================= */}

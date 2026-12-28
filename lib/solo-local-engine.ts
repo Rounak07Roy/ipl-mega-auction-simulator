@@ -6,6 +6,7 @@ import {
   BoughtPlayer,
   ChatMessage,
   MatchResult,
+  PitchCondition,
   Player,
   PlayingXIConfig,
   RoomSettings,
@@ -30,6 +31,12 @@ import {
   evaluateNextAIBid,
   selectOptimalPlayingXI,
 } from "./ai-bidder";
+import {
+  advanceDuelNextGame,
+  lockDuelXIForTeam,
+  startLiveDuel,
+  submitDuelTossDecision,
+} from "./duel-engine";
 
 export interface LocalSoloRecord {
   state: RoomState;
@@ -900,6 +907,85 @@ export function saveLocalXI(rec: LocalSoloRecord, config: PlayingXIConfig) {
 
 export function saveLocalMatchResult(rec: LocalSoloRecord, match: MatchResult) {
   rec.state.latestMatch = match;
+  rec.state.updatedAt = Date.now();
+  saveLocalSoloRecord(rec);
+}
+
+export function startLocalDuel(
+  rec: LocalSoloRecord,
+  teamA: TeamId,
+  teamB: TeamId,
+  format: "single" | "bo3",
+  pitch: PitchCondition
+) {
+  rec.state.liveDuel = startLiveDuel(rec.state, teamA, teamB, format, pitch);
+  rec.state.updatedAt = Date.now();
+  saveLocalSoloRecord(rec);
+}
+
+export function lockLocalDuelXI(
+  rec: LocalSoloRecord,
+  config: PlayingXIConfig
+) {
+  if (!rec.state.liveDuel) return;
+  rec.state.liveDuel = lockDuelXIForTeam(
+    rec.state,
+    rec.state.liveDuel,
+    config.teamId,
+    config
+  );
+  rec.state.updatedAt = Date.now();
+  saveLocalSoloRecord(rec);
+}
+
+export function callLocalDuelToss(
+  rec: LocalSoloRecord,
+  decision: "bat" | "bowl"
+) {
+  if (!rec.state.liveDuel) return;
+  rec.state.liveDuel = submitDuelTossDecision(
+    rec.state,
+    rec.state.liveDuel,
+    decision
+  );
+  rec.state.updatedAt = Date.now();
+  saveLocalSoloRecord(rec);
+}
+
+export function nextLocalDuelGame(
+  rec: LocalSoloRecord,
+  nextPitch?: PitchCondition
+) {
+  if (!rec.state.liveDuel) return;
+  rec.state.liveDuel = advanceDuelNextGame(
+    rec.state,
+    rec.state.liveDuel,
+    nextPitch
+  );
+  rec.state.updatedAt = Date.now();
+  saveLocalSoloRecord(rec);
+}
+
+export function rematchLocalDuel(
+  rec: LocalSoloRecord,
+  format?: "single" | "bo3",
+  pitch?: PitchCondition
+) {
+  if (!rec.state.liveDuel) return;
+  const cur = rec.state.liveDuel;
+  rec.state.liveDuel = startLiveDuel(
+    rec.state,
+    cur.teamA,
+    cur.teamB,
+    format || cur.format,
+    pitch || cur.pitchCondition
+  );
+  rec.state.updatedAt = Date.now();
+  saveLocalSoloRecord(rec);
+}
+
+export function resetLocalDuel(rec: LocalSoloRecord) {
+  rec.state.liveDuel = null;
   rec.state.updatedAt = Date.now();
   saveLocalSoloRecord(rec);
 }

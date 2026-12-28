@@ -1,12 +1,15 @@
 "use client";
 
 import React, { useState } from "react";
+import Link from "next/link";
 import {
   Bot,
   Check,
   Clock,
   Copy,
   Crown,
+  Home,
+  Loader2,
   Play,
   Share2,
   Shield,
@@ -41,12 +44,20 @@ export function PreAuctionLobby({
   onSendReaction,
 }: PreAuctionLobbyProps) {
   const [copied, setCopied] = useState(false);
+  const [starting, setStarting] = useState(false);
   const isHost = room.hostSocketId === mySocketId;
+  const isDuel2 = room.settings.auctionMode === "duel2";
 
   const humanCount = Object.values(room.teams).filter(
     (t) => t.controllerType === "human"
   ).length;
-  const aiAutoFillCount = 10 - humanCount;
+  const aiAutoFillCount = isDuel2 ? Math.max(0, 2 - humanCount) : 10 - humanCount;
+
+  const handleStartClick = () => {
+    setStarting(true);
+    onStartAuction();
+    setTimeout(() => setStarting(false), 6000);
+  };
 
   const handleCopyInvite = async () => {
     const url = `${window.location.origin}/room/${room.code}`;
@@ -61,12 +72,38 @@ export function PreAuctionLobby({
 
   return (
     <div className="mx-auto max-w-7xl px-4 sm:px-6 py-8 space-y-6">
+      {/* Starting Auction Transition Loader Overlay */}
+      {starting && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/85 backdrop-blur-md p-4">
+          <div className="glass-panel-gold rounded-2xl px-8 py-7 text-center max-w-sm w-full shadow-2xl">
+            <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-400/20 border border-amber-400/50 text-amber-300">
+              <Loader2 className="h-8 w-8 animate-spin" />
+            </div>
+            <h3 className="text-lg font-extrabold text-white">
+              Launching Live Auction...
+            </h3>
+            <p className="text-xs text-slate-400 mt-1.5">
+              {isDuel2
+                ? "Preparing Elite 55-Star 1v1 Duel & locking franchises..."
+                : "Assigning AI Directors & opening Lot #1..."}
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* Invite & Room Header Banner */}
       <div className="glass-panel-gold rounded-2xl p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
         <div>
           <div className="flex flex-wrap items-center gap-2 mb-2">
+            <Link
+              href="/"
+              className="inline-flex items-center gap-1 rounded-full bg-white/10 hover:bg-white/20 border border-white/15 px-2.5 py-0.5 text-xs font-bold text-slate-200 transition"
+              title="Back to Homepage"
+            >
+              <Home className="h-3 w-3 text-amber-300" /> Home
+            </Link>
             <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-400/20 border border-amber-400/40 px-3 py-0.5 text-xs font-bold uppercase tracking-wider text-amber-300">
-              Pre-Auction War Room Lobby
+              {isDuel2 ? "Fast 2-Team 1v1 Elite Duel Lobby" : "Pre-Auction War Room Lobby"}
             </span>
             <span className="font-mono text-xs font-bold rounded-full bg-white/10 px-3 py-0.5 text-white">
               CODE: {room.code}
@@ -114,11 +151,20 @@ export function PreAuctionLobby({
 
           {isHost ? (
             <button
-              onClick={onStartAuction}
-              className="inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-slate-950 font-extrabold px-6 py-3 text-sm shadow-lg shadow-amber-500/25 transition cursor-pointer"
+              onClick={handleStartClick}
+              disabled={starting}
+              className="inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-slate-950 font-extrabold px-6 py-3 text-sm shadow-lg shadow-amber-500/25 transition cursor-pointer disabled:opacity-60"
             >
-              <Play className="h-4 w-4 fill-slate-950" />
-              Start Mega Auction
+              {starting ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" /> Starting...
+                </>
+              ) : (
+                <>
+                  <Play className="h-4 w-4 fill-slate-950" />
+                  {isDuel2 ? "Start 1v1 Elite Duel" : "Start Mega Auction"}
+                </>
+              )}
             </button>
           ) : (
             <div className="rounded-xl bg-slate-900/80 border border-white/10 px-4 py-3 text-xs text-slate-300 text-center">
