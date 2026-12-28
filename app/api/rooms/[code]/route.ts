@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getLiveRoomState } from "@/lib/serverless-room-engine";
+import { deleteStoredRoom } from "@/lib/room-store";
 
 export const dynamic = "force-dynamic";
 
@@ -26,4 +27,13 @@ export async function GET(
     reactions: record.recentReactions || [],
     serverNow: Date.now(),
   });
+}
+
+export async function DELETE(
+  _req: NextRequest,
+  context: { params: Promise<{ code: string }> }
+) {
+  const { code } = await context.params;
+  await deleteStoredRoom(code);
+  return NextResponse.json({ ok: true, deleted: code.toUpperCase() });
 }

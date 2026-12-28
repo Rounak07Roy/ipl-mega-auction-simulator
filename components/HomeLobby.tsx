@@ -14,13 +14,18 @@ import {
   ArrowRight,
   CheckCircle2,
   Sliders,
+  Trash2,
   X,
 } from "lucide-react";
 import { IPL_TEAMS_LIST } from "@/lib/teams";
 import { RoomSettings, RoomState, TeamId } from "@/lib/types";
 import { formatINR } from "@/lib/auction-utils";
 import { getClientId } from "@/lib/client-id";
-import { createLocalSoloRoom, listLocalSoloRooms } from "@/lib/solo-local-engine";
+import {
+  createLocalSoloRoom,
+  deleteLocalSoloRoom,
+  listLocalSoloRooms,
+} from "@/lib/solo-local-engine";
 import { TeamBadge } from "./TeamBadge";
 
 export function HomeLobby() {
@@ -86,10 +91,37 @@ export function HomeLobby() {
           seen.add(x.code);
           return true;
         });
-        setSavedRooms(unique.slice(0, 10));
+        setSavedRooms(unique.slice(0, 5));
       })
       .catch(() => {});
   }, []);
+
+  const handleDeleteSavedRoom = async (
+    e: React.MouseEvent,
+    sr: { code: string; isLocalSolo?: boolean }
+  ) => {
+    e.stopPropagation();
+    setSavedRooms((prev) => prev.filter((x) => x.code !== sr.code));
+    if (sr.isLocalSolo) {
+      deleteLocalSoloRoom(sr.code);
+    } else {
+      try {
+        await fetch(`/api/rooms/${sr.code}`, { method: "DELETE" });
+      } catch {}
+    }
+  };
+
+  const handleClearAllSavedRooms = async () => {
+    const toDelete = [...savedRooms];
+    setSavedRooms([]);
+    for (const sr of toDelete) {
+      if (sr.isLocalSolo) {
+        deleteLocalSoloRoom(sr.code);
+      } else {
+        fetch(`/api/rooms/${sr.code}`, { method: "DELETE" }).catch(() => {});
+      }
+    }
+  };
 
   const persistName = (name: string) => {
     const clean = name.trim() || "Manager";
@@ -594,20 +626,31 @@ export function HomeLobby() {
               </form>
             </section>
 
-            {/* Auto-Saved / Resumable Rooms */}
+            {/* Auto-Saved / Resumable Rooms (Max 5) */}
             {savedRooms.length > 0 && (
               <section className="glass-panel rounded-2xl p-5">
                 <div className="flex items-center justify-between border-b border-white/10 pb-3 mb-3">
                   <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                    <Clock className="h-4 w-4 text-amber-400" /> Resume Saved Rooms
+                    <Clock className="h-4 w-4 text-amber-400" /> Saved Games ({savedRooms.length}/5)
                   </h3>
-                  <span className="text-[10px] text-emerald-400 font-semibold">Auto-Saved</span>
+                  <div className="flex items-center gap-2">
+                    <span className="text-[10px] text-emerald-400 font-semibold">Auto-Saved</span>
+                    {savedRooms.length >= 2 && (
+                      <button
+                        type="button"
+                        onClick={handleClearAllSavedRooms}
+                        className="rounded-md bg-rose-500/15 hover:bg-rose-500/30 border border-rose-400/30 px-2 py-0.5 text-[10px] font-bold text-rose-200 transition cursor-pointer"
+                        title="Delete all saved games to free storage space"
+                      >
+                        Clear All
+                      </button>
+                    )}
+                  </div>
                 </div>
-                <div className="space-y-2 max-h-52 overflow-y-auto pr-1">
+                <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
                   {savedRooms.map((sr) => (
-                    <button
+                    <div
                       key={sr.code}
-                      type="button"
                       onClick={() => {
                         persistName(playerName);
                         router.push(`/room/${sr.code}`);
@@ -626,10 +669,21 @@ export function HomeLobby() {
                           )}
                         </div>
                       </div>
-                      <span className="rounded-lg bg-amber-400/15 border border-amber-400/35 px-2.5 py-1 text-[10px] font-bold text-amber-200 shrink-0">
-                        Resume →
-                      </span>
-                    </button>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span className="rounded-lg bg-amber-400/15 border border-amber-400/35 px-2.5 py-1 text-[10px] font-bold text-amber-200">
+                          Resume →
+                        </span>
+                        <button
+                          type="button"
+                          onClick={(e) => handleDeleteSavedRoom(e, sr)}
+                          className="rounded-lg bg-rose-500/15 hover:bg-rose-500/35 border border-rose-400/30 p-1.5 text-rose-300 hover:text-rose-100 transition cursor-pointer"
+                          title={`Delete saved room ${sr.code}`}
+                          aria-label={`Delete saved room ${sr.code}`}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
                   ))}
                 </div>
               </section>

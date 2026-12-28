@@ -51,6 +51,7 @@ export default function RoomPage({
   const hasRoomRef = useRef<boolean>(false);
   const actionSeqRef = useRef<number>(0);
   const bidLockRef = useRef<boolean>(false);
+  const latestUpdatedAtRef = useRef<number>(0);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -113,14 +114,14 @@ export default function RoomPage({
     return () => clearInterval(id);
   }, [isLocalSolo]);
 
-  // --- MULTIPLAYER SERVER POLLING WITH 2.5s ABORT WATCHDOG ---
+  // --- MULTIPLAYER SERVER POLLING WITH 2.2s ABORT WATCHDOG & STALE-STATE GUARD ---
   const pollNow = useCallback(async () => {
     if (isLocalSolo || inFlightRef.current || bidLockRef.current) return;
     inFlightRef.current = true;
     const seqAtStart = actionSeqRef.current;
     const startedAt = Date.now();
     const controller = new AbortController();
-    const abortTimer = setTimeout(() => controller.abort(), 2500);
+    const abortTimer = setTimeout(() => controller.abort(), 2200);
 
     try {
       const res = await fetch(`/api/rooms/${code}`, {
@@ -141,6 +142,16 @@ export default function RoomPage({
       if (actionSeqRef.current !== seqAtStart) return;
 
       if (data.ok && data.state) {
+        // Ignore out-of-order stale responses from slower concurrent Lambdas
+        if (
+          data.state.updatedAt &&
+          data.state.updatedAt < latestUpdatedAtRef.current
+        ) {
+          return;
+        }
+        if (data.state.updatedAt) {
+          latestUpdatedAtRef.current = data.state.updatedAt;
+        }
         hasRoomRef.current = true;
         setRoom(data.state);
         if (Array.isArray(data.reactions)) {
@@ -162,7 +173,7 @@ export default function RoomPage({
       if (!clientId || isLocalSolo) return;
       actionSeqRef.current += 1;
       const controller = new AbortController();
-      const abortTimer = setTimeout(() => controller.abort(), 4500);
+      const abortTimer = setTimeout(() => controller.abort(), 2500);
       try {
         const res = await fetch(`/api/rooms/${code}/action`, {
           method: "POST",
@@ -194,6 +205,12 @@ export default function RoomPage({
         }
 
         if (data.state) {
+          if (data.state.updatedAt) {
+            latestUpdatedAtRef.current = Math.max(
+              latestUpdatedAtRef.current,
+              data.state.updatedAt
+            );
+          }
           hasRoomRef.current = true;
           setRoom(data.state);
           setErrorMsg(null);
@@ -233,24 +250,36 @@ export default function RoomPage({
   const hasGavel = Boolean(room?.lastGavel);
   const rtmStage = room?.rtmState?.stage ?? null;
 
-  // Stable multiplayer polling
+  // Sequential self-pacing polling (waits for previous poll to complete -> zero overlapping requests!)
   useEffect(() => {
     if (isLocalSolo || !clientId || !playerName || needsNamePrompt || errorMsg) {
       return;
     }
 
-    const intervalMs =
+    let cancelled = false;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+
+    const delayMs =
       roomPhase === "live"
-        ? 450
+        ? 350
         : roomPhase === "completed"
-          ? 3000
-          : 1200;
+          ? 2500
+          : 1000;
 
-    const id = setInterval(() => {
-      void pollNow();
-    }, intervalMs);
+    const loop = async () => {
+      if (cancelled) return;
+      await pollNow();
+      if (!cancelled) {
+        timerId = setTimeout(loop, delayMs);
+      }
+    };
 
-    return () => clearInterval(id);
+    timerId = setTimeout(loop, delayMs);
+
+    return () => {
+      cancelled = true;
+      if (timerId) clearTimeout(timerId);
+    };
   }, [
     isLocalSolo,
     code,
@@ -309,6 +338,10 @@ export default function RoomPage({
 
       if (!clientId || bidLockRef.current) return;
       bidLockRef.current = true;
+      // Safety unlock after 1s max so polling can NEVER stall during a slow network round-trip
+      const unlockTimer = setTimeout(() => {
+        bidLockRef.current = false;
+      }, 1000);
       setRoom((prev) => {
         if (
           !prev ||
@@ -342,6 +375,7 @@ export default function RoomPage({
       try {
         await sendAction("bid", { teamId });
       } finally {
+        clearTimeout(unlockTimer);
         bidLockRef.current = false;
       }
     },

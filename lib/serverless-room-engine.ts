@@ -132,7 +132,7 @@ function completeAuctionInternal(record: ServerlessRoomRecord, reason: string) {
   }
 
   record.state.bidHistory.unshift(makeLog({ type: "system", message: reason }));
-  record.state.bidHistory = record.state.bidHistory.slice(0, 120);
+  record.state.bidHistory = record.state.bidHistory.slice(0, 45);
 }
 
 function advanceToNextPlayerInternal(record: ServerlessRoomRecord, now: number) {
@@ -192,7 +192,7 @@ function advanceToNextPlayerInternal(record: ServerlessRoomRecord, now: number) 
   record.state.timerRemainingMs = fullMs;
   record.state.upcomingQueue = record.pool.slice(
     record.state.currentPlayerIndex + 1,
-    record.state.currentPlayerIndex + 13
+    record.state.currentPlayerIndex + 7
   );
   record.gavelEndsAt = null;
   record.rtmDeadlineAt = null;
@@ -254,7 +254,7 @@ function finalizeSaleInternal(
       message: `SOLD${viaRTM ? " (RTM)" : ""}! ${player.name} goes to ${IPL_TEAMS[winnerId].shortName} for ${formatINR(price)}!`,
     })
   );
-  record.state.bidHistory = record.state.bidHistory.slice(0, 120);
+  record.state.bidHistory = record.state.bidHistory.slice(0, 45);
   record.state.canUnlockPostAuction = Object.values(record.state.teams).every(
     (t) => t.squad.length >= record.state.settings.minSquadSize
   );
@@ -286,7 +286,7 @@ function finalizeUnsoldInternal(
       message: `UNSOLD — ${player.name} (${formatINR(player.basePrice)} base) passes.`,
     })
   );
-  record.state.bidHistory = record.state.bidHistory.slice(0, 120);
+  record.state.bidHistory = record.state.bidHistory.slice(0, 45);
 }
 
 function resolveCurrentPlayerInternal(record: ServerlessRoomRecord, now: number) {
@@ -427,7 +427,7 @@ function applyBidInternal(
       message: `${teamId} bids ${formatINR(newBid)} for ${record.state.currentPlayer.name}`,
     })
   );
-  record.state.bidHistory = record.state.bidHistory.slice(0, 120);
+  record.state.bidHistory = record.state.bidHistory.slice(0, 45);
 
   scheduleNextAI(record, now);
   return { ok: true };
@@ -943,7 +943,20 @@ export async function executeRoomAction(
   }
 
   const now = Date.now();
-  const { poolUpdated } = advanceRoomClock(record, now);
+  // When a human submits a live bid, let the human's bid win cleanly without
+  // firing a queued AI bid in the exact same millisecond (prevents double-jumps & lag).
+  const skipPreAdvanceForHumanBid =
+    action === "bid" &&
+    record.state.phase === "live" &&
+    record.gavelEndsAt === null &&
+    record.state.rtmState === null &&
+    record.state.currentPlayer !== null &&
+    record.bidDeadlineAt !== null &&
+    now <= record.bidDeadlineAt + 600;
+
+  const { poolUpdated } = skipPreAdvanceForHumanBid
+    ? { poolUpdated: false }
+    : advanceRoomClock(record, now);
 
   const clientId = String(payload.clientId || "");
   const playerName = String(payload.playerName || "Manager").trim().slice(0, 24);

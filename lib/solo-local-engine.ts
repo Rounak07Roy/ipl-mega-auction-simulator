@@ -75,13 +75,15 @@ function buildShuffledPool(): Player[] {
   return out;
 }
 
+export const MAX_LOCAL_SAVED_ROOMS = 5;
+
 export function saveLocalSoloRecord(record: LocalSoloRecord) {
   if (typeof window === "undefined") return;
   try {
     const code = record.state.code.toUpperCase();
     localStorage.setItem(`ipl_solo_room_${code}`, JSON.stringify(record));
 
-    // Update lightweight solo index for Homepage Resume Saved Rooms
+    // Update lightweight solo index for Homepage Resume Saved Rooms (capped at 5)
     const idxRaw = localStorage.getItem("ipl_solo_rooms_index");
     const list: {
       code: string;
@@ -103,9 +105,19 @@ export function saveLocalSoloRecord(record: LocalSoloRecord) {
       updatedAt: Date.now(),
       isLocalSolo: true,
     });
+
+    // Evict any rooms beyond the 5-game limit to free localStorage space
+    const evicted = filtered.slice(MAX_LOCAL_SAVED_ROOMS);
+    for (const old of evicted) {
+      try {
+        localStorage.removeItem(`ipl_solo_room_${old.code.toUpperCase()}`);
+        localStorage.removeItem(`ipl_wishlist_${old.code.toUpperCase()}`);
+      } catch {}
+    }
+
     localStorage.setItem(
       "ipl_solo_rooms_index",
-      JSON.stringify(filtered.slice(0, 6))
+      JSON.stringify(filtered.slice(0, MAX_LOCAL_SAVED_ROOMS))
     );
   } catch {}
 }
@@ -121,6 +133,21 @@ export function loadLocalSoloRecord(code: string): LocalSoloRecord | null {
   }
 }
 
+export function deleteLocalSoloRoom(rawCode: string) {
+  if (typeof window === "undefined") return;
+  try {
+    const code = rawCode.trim().toUpperCase();
+    localStorage.removeItem(`ipl_solo_room_${code}`);
+    localStorage.removeItem(`ipl_wishlist_${code}`);
+    const idxRaw = localStorage.getItem("ipl_solo_rooms_index");
+    if (idxRaw) {
+      const list = JSON.parse(idxRaw) as { code: string }[];
+      const next = list.filter((x) => x.code.toUpperCase() !== code);
+      localStorage.setItem("ipl_solo_rooms_index", JSON.stringify(next));
+    }
+  } catch {}
+}
+
 export function listLocalSoloRooms(): {
   code: string;
   name: string;
@@ -133,7 +160,8 @@ export function listLocalSoloRooms(): {
   if (typeof window === "undefined") return [];
   try {
     const raw = localStorage.getItem("ipl_solo_rooms_index");
-    return raw ? JSON.parse(raw) : [];
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.slice(0, MAX_LOCAL_SAVED_ROOMS) : [];
   } catch {
     return [];
   }

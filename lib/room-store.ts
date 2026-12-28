@@ -41,6 +41,7 @@ const USE_TCP_REDIS = Boolean(REDIS_TCP_URL);
 const USE_UPSTASH_REST = !USE_TCP_REDIS && Boolean(UPSTASH_URL && UPSTASH_TOKEN);
 
 const ROOM_TTL_SECONDS = 60 * 60 * 24 * 3; // 3 days
+export const MAX_SAVED_ROOMS = 5;
 
 const globalStore = globalThis as unknown as {
   __iplServerlessRooms?: Map<string, ServerlessRoomRecord>;
@@ -57,7 +58,7 @@ globalStore.__iplServerlessRooms = memMap;
 const poolCache = globalStore.__iplPoolCache ?? new Map<string, Player[]>();
 globalStore.__iplPoolCache = poolCache;
 
-const TCP_OP_TIMEOUT_MS = 1800;
+const TCP_OP_TIMEOUT_MS = 1200;
 
 function withTimeout<T>(promise: Promise<T>, ms = TCP_OP_TIMEOUT_MS): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -159,8 +160,61 @@ function flushLocalDisk() {
   try {
     const dir = path.dirname(STORE_PATH);
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    const list = Array.from(memMap.values()).slice(0, 30);
+    const list = Array.from(memMap.values())
+      .sort(
+        (a, b) =>
+          (b.state.updatedAt || b.state.createdAt) -
+          (a.state.updatedAt || a.state.createdAt)
+      )
+      .slice(0, MAX_SAVED_ROOMS);
     fs.writeFileSync(STORE_PATH, JSON.stringify(list), "utf8");
+  } catch {}
+}
+
+export async function deleteStoredRoom(rawCode: string): Promise<void> {
+  const code = rawCode.trim().toUpperCase();
+  memMap.delete(code);
+  poolCache.delete(code);
+
+  if (USE_TCP_REDIS) {
+    try {
+      const client = await getTcpRedisClient();
+      await withTimeout(
+        Promise.all([
+          client.del(`ipl:room:${code}`),
+          client.del(`ipl:room:${code}:pool`),
+          client.sRem("ipl:rooms:index", code),
+        ])
+      );
+      return;
+    } catch {
+      resetTcpRedisClient();
+    }
+  } else if (USE_UPSTASH_REST) {
+    try {
+      await withTimeout(
+        Promise.all([
+          upstashCommand(["DEL", `ipl:room:${code}`]),
+          upstashCommand(["DEL", `ipl:room:${code}:pool`]),
+          upstashCommand(["SREM", "ipl:rooms:index", code]),
+        ])
+      );
+      return;
+    } catch {}
+  }
+
+  flushLocalDisk();
+}
+
+/**
+ * Keeps at most MAX_SAVED_ROOMS (5) rooms in Redis/memory to minimize storage usage.
+ */
+async function pruneOldRoomsIfNeeded(): Promise<void> {
+  try {
+    const all = await listStoredRooms(20);
+    if (all.length <= MAX_SAVED_ROOMS) return;
+    const toDelete = all.slice(MAX_SAVED_ROOMS);
+    await Promise.all(toDelete.map((r) => deleteStoredRoom(r.code)));
   } catch {}
 }
 
@@ -281,6 +335,10 @@ export async function saveStoredRoom(
         );
       }
       await withTimeout(Promise.all(ops));
+      if (savePool) {
+        // Fire-and-forget pruning of oldest rooms beyond 5 so create stays fast
+        void pruneOldRoomsIfNeeded();
+      }
       return;
     } catch {
       resetTcpRedisClient();
@@ -303,6 +361,9 @@ export async function saveStoredRoom(
         );
       }
       await withTimeout(Promise.all(ops));
+      if (savePool) {
+        void pruneOldRoomsIfNeeded();
+      }
       return;
     } catch {
       resetTcpRedisClient();
@@ -312,7 +373,7 @@ export async function saveStoredRoom(
   flushLocalDisk();
 }
 
-export async function listStoredRooms(): Promise<
+export async function listStoredRooms(limit = MAX_SAVED_ROOMS): Promise<
   {
     code: string;
     name: string;
@@ -327,10 +388,10 @@ export async function listStoredRooms(): Promise<
   if (USE_TCP_REDIS) {
     try {
       const client = await getTcpRedisClient();
-      const codes = await client.sMembers("ipl:rooms:index");
+      const codes = await withTimeout(client.sMembers("ipl:rooms:index"));
       if (Array.isArray(codes) && codes.length > 0) {
-        const hotList = await Promise.all(
-          codes.slice(0, 15).map((c) => client.get(`ipl:room:${c}`))
+        const hotList = await withTimeout(
+          Promise.all(codes.slice(0, 20).map((c) => client.get(`ipl:room:${c}`)))
         );
         const rooms: {
           code: string;
@@ -354,9 +415,11 @@ export async function listStoredRooms(): Promise<
             updatedAt: r.state.updatedAt || r.state.createdAt,
           });
         }
-        return rooms.sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 12);
+        return rooms.sort((a, b) => b.updatedAt - a.updatedAt).slice(0, limit);
       }
-    } catch {}
+    } catch {
+      resetTcpRedisClient();
+    }
   } else if (USE_UPSTASH_REST) {
     try {
       const codes = (await upstashCommand(["SMEMBERS", "ipl:rooms:index"])) as
@@ -364,7 +427,7 @@ export async function listStoredRooms(): Promise<
         | null;
       if (Array.isArray(codes) && codes.length > 0) {
         const fetched = await Promise.all(
-          codes.slice(0, 15).map((c) => getStoredRoom(c))
+          codes.slice(0, 20).map((c) => getStoredRoom(c))
         );
         for (const r of fetched) {
           if (r) memMap.set(r.state.code, r);
@@ -385,7 +448,7 @@ export async function listStoredRooms(): Promise<
       updatedAt: r.state.updatedAt || r.state.createdAt,
     }))
     .sort((a, b) => b.updatedAt - a.updatedAt)
-    .slice(0, 12);
+    .slice(0, limit);
 }
 
 export function isRedisConfigured(): boolean {
