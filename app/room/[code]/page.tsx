@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useRef, useState, use } from "react";
 import Link from "next/link";
 import { AlertCircle, ArrowLeft, Gavel, Loader2, Users } from "lucide-react";
-import { PlayingXIConfig, ReactionEvent, RoomState, TeamId } from "@/lib/types";
+import { MatchResult, PlayingXIConfig, ReactionEvent, RoomState, TeamId } from "@/lib/types";
 import { getClientId } from "@/lib/client-id";
 import { getNextBidAmount } from "@/lib/auction-utils";
 import {
@@ -14,6 +14,7 @@ import {
   LocalSoloRecord,
   passLocalLot,
   respondLocalRTM,
+  saveLocalMatchResult,
   saveLocalSoloRecord,
   saveLocalXI,
   submitLocalRTMCounterRaise,
@@ -347,17 +348,6 @@ export default function RoomPage({
     [isLocalSolo, clientId, sendAction, showToast]
   );
 
-  const handlePassLot = useCallback(() => {
-    if (isLocalSolo) {
-      const rec = localRecordRef.current;
-      if (!rec) return;
-      passLocalLot(rec, Date.now());
-      setRoom({ ...rec.state });
-      return;
-    }
-    void sendAction("passLot");
-  }, [isLocalSolo, sendAction]);
-
   const handleRespondRTM = useCallback(
     (accept: boolean) => {
       if (isLocalSolo) {
@@ -466,6 +456,20 @@ export default function RoomPage({
         return;
       }
       void sendAction("saveXI", { config });
+    },
+    [isLocalSolo, sendAction]
+  );
+
+  const handleSaveMatchResult = useCallback(
+    (match: MatchResult) => {
+      if (isLocalSolo) {
+        const rec = localRecordRef.current;
+        if (!rec) return;
+        saveLocalMatchResult(rec, match);
+        setRoom({ ...rec.state });
+        return;
+      }
+      void sendAction("saveMatchResult", { match });
     },
     [isLocalSolo, sendAction]
   );
@@ -583,7 +587,6 @@ export default function RoomPage({
           connectionStatus={connectionStatus}
           latencyMs={latencyMs}
           onBid={handleBid}
-          onPassLot={handlePassLot}
           onRespondRTM={handleRespondRTM}
           onSubmitRTMCounterRaise={handleSubmitCounterRaise}
           onSendChat={handleSendChat}
@@ -603,6 +606,7 @@ export default function RoomPage({
           mySocketId={clientId}
           myTeamId={myTeamId}
           onSaveXI={handleSaveXI}
+          onSaveMatchResult={handleSaveMatchResult}
         />
       )}
     </>

@@ -1390,6 +1390,13 @@ export async function executeRoomAction(
       break;
     }
 
+    case "saveMatchResult": {
+      if (payload.match) {
+        record.state.latestMatch = payload.match as RoomState["latestMatch"];
+      }
+      break;
+    }
+
     default:
       error = `Unknown action: ${action}`;
   }

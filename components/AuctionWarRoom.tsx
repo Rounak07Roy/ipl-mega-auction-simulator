@@ -19,6 +19,7 @@ import {
   ShieldAlert,
   SkipForward,
   Sparkles,
+  Star,
   Trophy,
   User,
   UserX,
@@ -43,6 +44,7 @@ import {
   playCountdownTick,
   playGavelSold,
   playGavelUnsold,
+  playTargetAlert,
   setSoundMuted,
 } from "@/lib/sound";
 import { hapticBid, hapticTap, hapticWin } from "@/lib/haptics";
@@ -62,7 +64,6 @@ interface AuctionWarRoomProps {
   connectionStatus?: "local" | "synced" | "slow";
   latencyMs?: number;
   onBid: (teamId: TeamId) => void;
-  onPassLot: () => void;
   onRespondRTM: (accept: boolean) => void;
   onSubmitRTMCounterRaise: (amountLakhs: number | null) => void;
   onSendChat: (text: string) => void;
@@ -83,7 +84,6 @@ export function AuctionWarRoom({
   connectionStatus = "synced",
   latencyMs = 0,
   onBid,
-  onPassLot,
   onRespondRTM,
   onSubmitRTMCounterRaise,
   onSendChat,
@@ -103,14 +103,55 @@ export function AuctionWarRoom({
   const [mobilePanel, setMobilePanel] = useState<"teams" | "feed" | "queue" | "chat">("teams");
   const [seenChatCount, setSeenChatCount] = useState(room.chatMessages?.length ?? 0);
   const [bidFlashKey, setBidFlashKey] = useState(0);
+  const [wishlistIds, setWishlistIds] = useState<string[]>([]);
 
   const lastBidIdRef = useRef<string | null>(null);
   const lastGavelTsRef = useRef<number | null>(null);
   const lastSecRef = useRef<number | null>(null);
+  const lastTargetAlertIdRef = useRef<string | null>(null);
 
   const isHost = room.hostSocketId === mySocketId;
   const myTeam = myTeamId ? room.teams[myTeamId] : null;
   const player = room.currentPlayer;
+
+  // Load personal Target Wishlist from localStorage per room
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(`ipl_wishlist_${room.code}`);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) setWishlistIds(parsed);
+      }
+    } catch {}
+  }, [room.code]);
+
+  const toggleWishlist = (playerId: string) => {
+    hapticTap();
+    setWishlistIds((prev) => {
+      const next = prev.includes(playerId)
+        ? prev.filter((id) => id !== playerId)
+        : [...prev, playerId];
+      try {
+        localStorage.setItem(`ipl_wishlist_${room.code}`, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  };
+
+  const isCurrentTarget = Boolean(player && wishlistIds.includes(player.id));
+
+  // Chime + haptic alert when a wishlisted target hits the block
+  useEffect(() => {
+    if (
+      player &&
+      wishlistIds.includes(player.id) &&
+      lastTargetAlertIdRef.current !== player.id
+    ) {
+      lastTargetAlertIdRef.current = player.id;
+      playTargetAlert();
+      hapticTap();
+    }
+  }, [player, wishlistIds]);
 
   const eligibility = useMemo(() => {
     if (!myTeam || !player) return null;
@@ -275,10 +316,15 @@ export function AuctionWarRoom({
                 setShowPoolModal(true);
               }}
               className="inline-flex items-center gap-1.5 rounded-xl bg-white/8 hover:bg-white/15 border border-white/15 px-2.5 py-1.5 text-xs font-bold text-sky-200 transition cursor-pointer"
-              title="Browse & search all 231 players in the auction pool"
+              title="Browse & star targets from all 231 players in the auction pool"
             >
               <Search className="h-3.5 w-3.5 text-sky-400" />
               <span className="hidden sm:inline">Pool</span>
+              {wishlistIds.length > 0 && (
+                <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-400/20 border border-amber-400/50 px-1.5 py-0.2 text-[10px] font-extrabold text-amber-300">
+                  ⭐{wishlistIds.length}
+                </span>
+              )}
             </button>
             {myTeam && (
               <button
@@ -537,6 +583,19 @@ export function AuctionWarRoom({
               </div>
             )}
 
+            {/* Glowing Target Wishlist Alert Banner */}
+            {isCurrentTarget && (
+              <div className="mb-3.5 rounded-xl bg-gradient-to-r from-amber-500/25 via-yellow-400/20 to-amber-500/25 border border-amber-400/70 px-3.5 py-2 flex items-center justify-between gap-2 shadow-[0_0_24px_rgba(245,185,66,0.28)] animate-pulse">
+                <div className="flex items-center gap-2 text-xs sm:text-sm font-extrabold uppercase tracking-wider text-amber-200">
+                  <Star className="h-4 w-4 fill-amber-300 text-amber-300 shrink-0" />
+                  TARGET ON BLOCK! {player?.name} is on your wishlist
+                </div>
+                <span className="rounded-full bg-amber-400 px-2 py-0.5 text-[10px] font-extrabold text-slate-950 shrink-0">
+                  STARRED
+                </span>
+              </div>
+            )}
+
             {/* Top Set & Progress Strip */}
             <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
               <div className="flex items-center gap-2">
@@ -745,50 +804,32 @@ export function AuctionWarRoom({
                   </div>
                 </div>
 
-                {/* Primary Bid + Pass Action Row — Directly above the fold on mobile! */}
+                {/* Primary Bid Action Row — Directly above the fold on mobile! */}
                 <div className="mt-3.5 sm:mt-5">
                   {myTeam && eligibility ? (
                     <div className="space-y-1.5">
-                      <div className="flex items-stretch gap-2">
-                        <button
-                          onClick={() => {
-                            hapticBid();
-                            onBid(myTeam.teamId);
-                          }}
-                          disabled={!eligibility.allowed || room.phase !== "live" || Boolean(room.lastGavel)}
-                          className={`flex-1 rounded-2xl py-3.5 sm:py-4 px-4 sm:px-5 font-extrabold text-sm sm:text-lg transition flex items-center justify-center gap-2.5 ${
-                            eligibility.allowed && room.phase === "live" && !room.lastGavel
-                              ? "bg-gradient-to-r from-emerald-500 via-emerald-400 to-teal-400 hover:from-emerald-400 hover:to-teal-300 text-slate-950 shadow-[0_0_32px_rgba(16,185,129,0.35)] active:scale-[0.985] cursor-pointer"
-                              : "bg-slate-800/80 border border-white/10 text-slate-400 cursor-not-allowed"
-                          }`}
-                        >
-                          <Gavel className="h-5 w-5 shrink-0" />
-                          {room.highestBidder === myTeam.teamId ? (
-                            <span>LEADING ({formatINR(room.currentBid, true)})</span>
-                          ) : (
-                            <span>
-                              BID {formatINR(eligibility.nextBid, true)}
-                              {nextIncrement > 0 ? ` (+${formatINR(nextIncrement, true)})` : " (OPEN)"}
-                            </span>
-                          )}
-                        </button>
-
-                        {room.highestBidder !== myTeam.teamId &&
-                          room.phase === "live" &&
-                          !room.lastGavel &&
-                          !room.rtmState && (
-                            <button
-                              onClick={() => {
-                                hapticTap();
-                                onPassLot();
-                              }}
-                              className="shrink-0 rounded-2xl bg-white/8 hover:bg-white/15 border border-white/15 px-3.5 sm:px-4 font-bold text-xs sm:text-sm text-slate-200 transition active:scale-[0.98] cursor-pointer"
-                              title="Not interested — resolve this player immediately among AI franchises"
-                            >
-                              Pass →
-                            </button>
-                          )}
-                      </div>
+                      <button
+                        onClick={() => {
+                          hapticBid();
+                          onBid(myTeam.teamId);
+                        }}
+                        disabled={!eligibility.allowed || room.phase !== "live" || Boolean(room.lastGavel)}
+                        className={`w-full rounded-2xl py-3.5 sm:py-4 px-4 sm:px-5 font-extrabold text-sm sm:text-lg transition flex items-center justify-center gap-2.5 ${
+                          eligibility.allowed && room.phase === "live" && !room.lastGavel
+                            ? "bg-gradient-to-r from-emerald-500 via-emerald-400 to-teal-400 hover:from-emerald-400 hover:to-teal-300 text-slate-950 shadow-[0_0_32px_rgba(16,185,129,0.35)] active:scale-[0.985] cursor-pointer"
+                            : "bg-slate-800/80 border border-white/10 text-slate-400 cursor-not-allowed"
+                        }`}
+                      >
+                        <Gavel className="h-5 w-5 shrink-0" />
+                        {room.highestBidder === myTeam.teamId ? (
+                          <span>LEADING ({formatINR(room.currentBid, true)})</span>
+                        ) : (
+                          <span>
+                            BID {formatINR(eligibility.nextBid, true)}
+                            {nextIncrement > 0 ? ` (+${formatINR(nextIncrement, true)})` : " (OPEN)"}
+                          </span>
+                        )}
+                      </button>
 
                       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] px-1">
                         {!eligibility.allowed && eligibility.reason ? (
@@ -844,6 +885,9 @@ export function AuctionWarRoom({
                       On Deck Next:
                     </span>
                     <div className="flex items-center gap-2 min-w-0">
+                      {wishlistIds.includes(room.upcomingQueue[0].id) && (
+                        <Star className="h-3.5 w-3.5 fill-amber-300 text-amber-300 shrink-0" />
+                      )}
                       <span className="font-bold text-slate-200 truncate">
                         {room.upcomingQueue[0].name}
                       </span>
@@ -991,30 +1035,40 @@ export function AuctionWarRoom({
             </div>
           ) : (
             <div className="flex-1 overflow-y-auto space-y-2 pr-1">
-              {room.upcomingQueue.map((up, i) => (
-                <div
-                  key={up.id}
-                  className="rounded-xl bg-slate-950/60 border border-white/8 px-3 py-2.5 flex items-center justify-between gap-2"
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-mono text-[10px] text-slate-500">
-                        #{room.currentPlayerIndex + 2 + i}
-                      </span>
-                      <span className="text-xs font-bold text-white truncate">
-                        {up.name}
-                      </span>
-                      <span className="text-xs">{getCountryFlag(up.nationality)}</span>
+              {room.upcomingQueue.map((up, i) => {
+                const isTarget = wishlistIds.includes(up.id);
+                return (
+                  <div
+                    key={up.id}
+                    className={`rounded-xl border px-3 py-2.5 flex items-center justify-between gap-2 ${
+                      isTarget
+                        ? "bg-amber-400/12 border-amber-400/45"
+                        : "bg-slate-950/60 border-white/8"
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-mono text-[10px] text-slate-500">
+                          #{room.currentPlayerIndex + 2 + i}
+                        </span>
+                        {isTarget && (
+                          <Star className="h-3 w-3 fill-amber-300 text-amber-300 shrink-0" />
+                        )}
+                        <span className="text-xs font-bold text-white truncate">
+                          {up.name}
+                        </span>
+                        <span className="text-xs">{getCountryFlag(up.nationality)}</span>
+                      </div>
+                      <div className="text-[10px] text-slate-400 mt-0.5">
+                        {up.role} • {up.auctionSet} • Form {up.recentFormRating}
+                      </div>
                     </div>
-                    <div className="text-[10px] text-slate-400 mt-0.5">
-                      {up.role} • {up.auctionSet} • Form {up.recentFormRating}
+                    <div className="text-right shrink-0 font-mono text-xs font-bold text-amber-300">
+                      {formatINR(up.basePrice, true)}
                     </div>
                   </div>
-                  <div className="text-right shrink-0 font-mono text-xs font-bold text-amber-300">
-                    {formatINR(up.basePrice, true)}
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </aside>
@@ -1031,6 +1085,8 @@ export function AuctionWarRoom({
       <PoolBrowserModal
         open={showPoolModal}
         room={room}
+        wishlistIds={wishlistIds}
+        onToggleWishlist={toggleWishlist}
         onClose={() => setShowPoolModal(false)}
       />
     </div>

@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
-import { Search, X } from "lucide-react";
+import { Search, Star, X } from "lucide-react";
 import playersData from "@/data/players.json";
 import { AuctionSet, Player, PlayerRole, RoomState } from "@/lib/types";
 import { formatINR, getCountryFlag } from "@/lib/auction-utils";
@@ -10,16 +10,28 @@ import { TeamBadge } from "./TeamBadge";
 interface PoolBrowserModalProps {
   open: boolean;
   room: RoomState;
+  wishlistIds: string[];
+  onToggleWishlist: (playerId: string) => void;
   onClose: () => void;
 }
 
 const ALL_PLAYERS = playersData as Player[];
 
-export function PoolBrowserModal({ open, room, onClose }: PoolBrowserModalProps) {
+export function PoolBrowserModal({
+  open,
+  room,
+  wishlistIds,
+  onToggleWishlist,
+  onClose,
+}: PoolBrowserModalProps) {
   const [query, setQuery] = useState("");
   const [roleFilter, setRoleFilter] = useState<PlayerRole | "ALL">("ALL");
   const [setFilter, setSetFilter] = useState<AuctionSet | "ALL">("ALL");
-  const [statusFilter, setStatusFilter] = useState<"ALL" | "UPCOMING" | "SOLD" | "UNSOLD">("UPCOMING");
+  const [statusFilter, setStatusFilter] = useState<
+    "ALL" | "UPCOMING" | "TARGETS" | "SOLD" | "UNSOLD"
+  >("UPCOMING");
+
+  const wishlistSet = useMemo(() => new Set(wishlistIds), [wishlistIds]);
 
   const soldMap = useMemo(() => {
     const m = new Map<string, { teamId: keyof RoomState["teams"]; price: number }>();
@@ -51,11 +63,21 @@ export function PoolBrowserModal({ open, room, onClose }: PoolBrowserModalProps)
       const isUpcoming = !isSold && !isUnsold && !isCurrent;
 
       if (statusFilter === "UPCOMING" && !isUpcoming && !isCurrent) return false;
+      if (statusFilter === "TARGETS" && !wishlistSet.has(p.id)) return false;
       if (statusFilter === "SOLD" && !isSold) return false;
       if (statusFilter === "UNSOLD" && !isUnsold) return false;
       return true;
     });
-  }, [query, roleFilter, setFilter, statusFilter, soldMap, unsoldSet, room.currentPlayer?.id]);
+  }, [
+    query,
+    roleFilter,
+    setFilter,
+    statusFilter,
+    soldMap,
+    unsoldSet,
+    wishlistSet,
+    room.currentPlayer?.id,
+  ]);
 
   if (!open) return null;
 
@@ -99,6 +121,7 @@ export function PoolBrowserModal({ open, room, onClose }: PoolBrowserModalProps)
             className="rounded-xl bg-slate-900 border border-white/15 px-3 py-2 text-xs font-bold text-white"
           >
             <option value="UPCOMING">Remaining / Upcoming</option>
+            <option value="TARGETS">⭐ My Targets ({wishlistIds.length})</option>
             <option value="ALL">All 231 Players</option>
             <option value="SOLD">Sold ({room.soldCount})</option>
             <option value="UNSOLD">Unsold ({room.unsoldCount})</option>
@@ -139,6 +162,7 @@ export function PoolBrowserModal({ open, room, onClose }: PoolBrowserModalProps)
             const sold = soldMap.get(p.id);
             const isUnsold = unsoldSet.has(p.id);
             const isCurrent = room.currentPlayer?.id === p.id;
+            const isStarred = wishlistSet.has(p.id);
 
             return (
               <div
@@ -146,25 +170,46 @@ export function PoolBrowserModal({ open, room, onClose }: PoolBrowserModalProps)
                 className={`rounded-xl border px-3.5 py-2.5 flex items-center justify-between gap-2 ${
                   isCurrent
                     ? "bg-amber-500/15 border-amber-400/50"
-                    : sold
-                      ? "bg-emerald-500/8 border-emerald-400/20"
-                      : "bg-slate-950/65 border-white/8"
+                    : isStarred && !sold
+                      ? "bg-amber-400/10 border-amber-400/40"
+                      : sold
+                        ? "bg-emerald-500/8 border-emerald-400/20"
+                        : "bg-slate-950/65 border-white/8"
                 }`}
               >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-xs font-bold text-white truncate">
-                      {p.name}
-                    </span>
-                    <span className="text-xs">{getCountryFlag(p.nationality)}</span>
-                    {p.isOverseas && (
-                      <span className="rounded bg-violet-500/20 px-1 text-[9px] font-bold text-violet-200">
-                        OS
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <button
+                    onClick={() => onToggleWishlist(p.id)}
+                    className={`shrink-0 rounded-lg p-1.5 border transition cursor-pointer ${
+                      isStarred
+                        ? "bg-amber-400/20 border-amber-400/60 text-amber-300"
+                        : "bg-white/5 border-white/10 text-slate-500 hover:text-amber-300 hover:border-amber-400/35"
+                    }`}
+                    title={
+                      isStarred
+                        ? "Remove from Target Wishlist"
+                        : "Star as Target (alerts when on the block)"
+                    }
+                  >
+                    <Star
+                      className={`h-3.5 w-3.5 ${isStarred ? "fill-amber-300" : ""}`}
+                    />
+                  </button>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs font-bold text-white truncate">
+                        {p.name}
                       </span>
-                    )}
-                  </div>
-                  <div className="text-[10px] text-slate-400 mt-0.5">
-                    {p.role} • {p.auctionSet} • Form {p.recentFormRating} / Leg {p.iplLegacyRating}
+                      <span className="text-xs">{getCountryFlag(p.nationality)}</span>
+                      {p.isOverseas && (
+                        <span className="rounded bg-violet-500/20 px-1 text-[9px] font-bold text-violet-200">
+                          OS
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[10px] text-slate-400 mt-0.5">
+                      {p.role} • {p.auctionSet} • Form {p.recentFormRating} / Leg {p.iplLegacyRating}
+                    </div>
                   </div>
                 </div>
 

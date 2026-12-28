@@ -5,6 +5,7 @@ import {
   BidLogEntry,
   BoughtPlayer,
   ChatMessage,
+  MatchResult,
   Player,
   PlayingXIConfig,
   RoomSettings,
@@ -866,5 +867,11 @@ export function addLocalChat(
 
 export function saveLocalXI(rec: LocalSoloRecord, config: PlayingXIConfig) {
   rec.state.playingXIs[config.teamId] = config;
+  saveLocalSoloRecord(rec);
+}
+
+export function saveLocalMatchResult(rec: LocalSoloRecord, match: MatchResult) {
+  rec.state.latestMatch = match;
+  rec.state.updatedAt = Date.now();
   saveLocalSoloRecord(rec);
 }

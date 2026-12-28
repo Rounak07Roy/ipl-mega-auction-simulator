@@ -1,4 +1,5 @@
 import {
+  BallCommentaryEntry,
   BattingEntry,
   BoughtPlayer,
   BowlingEntry,
@@ -334,7 +335,7 @@ function simulateInnings(
   condition: PitchCondition,
   isSecondInnings: boolean,
   targetRuns: number | null
-): InningsScorecard {
+): { scorecard: InningsScorecard; finalTwoOvers: BallCommentaryEntry[] } {
   const condSpec = PITCH_CONDITIONS[condition];
   const batters = battingData.players;
   const bowlers = pickBowlingOrder(bowlingData.players);
@@ -389,6 +390,35 @@ function simulateInnings(
   const checkpoints: CheckpointSnapshot[] = [];
   const overByOver: OverSummary[] = [];
   const overHighlights: string[] = [];
+  const allBallCommentary: BallCommentaryEntry[] = [];
+
+  const pushBallLine = (
+    ovNum: number,
+    ballInOv: number,
+    outcome: BallCommentaryEntry["outcome"],
+    batterName: string,
+    bowlerName: string,
+    commentary: string
+  ) => {
+    if (!isSecondInnings) return;
+    const runsLeft = targetRuns !== null ? Math.max(0, targetRuns - totalRuns) : 0;
+    const ballsLeft = Math.max(0, 120 - ballsBowledTotal);
+    const equationText =
+      targetRuns !== null && totalRuns >= targetRuns
+        ? `${battingTeam} win the chase!`
+        : targetRuns !== null
+          ? `${runsLeft} needed off ${ballsLeft} ball${ballsLeft === 1 ? "" : "s"}`
+          : "";
+    allBallCommentary.push({
+      ballLabel: `${ovNum - 1}.${ballInOv}`,
+      outcome,
+      batter: batterName,
+      bowler: bowlerName,
+      scoreAfter: `${totalRuns}/${wickets}`,
+      equationText,
+      commentary,
+    });
+  };
 
   for (let over = 1; over <= 20; over++) {
     if (wickets >= 10 || (targetRuns !== null && totalRuns >= targetRuns)) break;
@@ -429,6 +459,15 @@ function simulateInnings(
         extras += 1;
         runsThisOver += 1;
         bStat.runsConceded += 1;
+        const strikerName = (batters[strikerIdx] ?? batters[batters.length - 1]).name;
+        pushBallLine(
+          over,
+          Math.min(6, legalBallsInOver + 1),
+          "WD",
+          strikerName,
+          bowler.name,
+          `Wide down the leg side from ${bowler.name}! Pressure telling.`
+        );
         if (targetRuns !== null && totalRuns >= targetRuns) break;
         continue;
       }
@@ -510,6 +549,14 @@ function simulateInnings(
         }
 
         overHighlights.push(`${bowler.name} dismisses ${striker.name} (${sEntry.runs})`);
+        pushBallLine(
+          over,
+          legalBallsInOver,
+          "W",
+          striker.name,
+          bowler.name,
+          `OUT! ${striker.name} departs (${sEntry.dismissal})! Huge moment in the chase!`
+        );
 
         if (nextBatterIdx < batters.length) {
           strikerIdx = nextBatterIdx;
@@ -543,6 +590,25 @@ function simulateInnings(
         totalRuns += runsScored;
         runsThisOver += runsScored;
         bStat.runsConceded += runsScored;
+
+        const shotDesc =
+          runsScored === 6
+            ? `MASSIVE SIX! ${striker.name} launches ${bowler.name} high into the stands!`
+            : runsScored === 4
+              ? `CRACKING FOUR! ${striker.name} pierces the gap off ${bowler.name}!`
+              : runsScored === 2
+                ? `Hard-run two by ${striker.name} into the deep.`
+                : runsScored === 1
+                  ? `Smart single by ${striker.name} to rotate the strike.`
+                  : `DOT BALL! Pinpoint delivery from ${bowler.name} under pressure!`;
+        pushBallLine(
+          over,
+          legalBallsInOver,
+          String(runsScored) as BallCommentaryEntry["outcome"],
+          striker.name,
+          bowler.name,
+          shotDesc
+        );
 
         if (runsScored % 2 === 1) {
           [strikerIdx, nonStrikerIdx] = [nonStrikerIdx, strikerIdx];
@@ -661,18 +727,21 @@ function simulateInnings(
   const runRate = oversDecimal > 0 ? Number((totalRuns / oversDecimal).toFixed(2)) : 0;
 
   return {
-    battingTeam,
-    bowlingTeam,
-    totalRuns,
-    wickets,
-    oversDisplay: formatOvers(ballsBowledTotal),
-    oversDecimal,
-    runRate,
-    extras,
-    batting: battingList,
-    bowling: bowlingList,
-    checkpoints,
-    overByOver,
+    scorecard: {
+      battingTeam,
+      bowlingTeam,
+      totalRuns,
+      wickets,
+      oversDisplay: formatOvers(ballsBowledTotal),
+      oversDecimal,
+      runRate,
+      extras,
+      batting: battingList,
+      bowling: bowlingList,
+      checkpoints,
+      overByOver,
+    },
+    finalTwoOvers: allBallCommentary.slice(-12),
   };
 }
 
@@ -922,7 +991,7 @@ export function simulateT20Match(input: SimulateMatchInput): MatchResult {
   const baseFirstBat = batFirst === teamA ? xiA : xiB;
   const baseFirstBowl = batSecond === teamA ? xiA : xiB;
 
-  const firstInnings = simulateInnings(
+  const firstRes = simulateInnings(
     batFirst,
     batSecond,
     baseFirstBat,
@@ -931,6 +1000,7 @@ export function simulateT20Match(input: SimulateMatchInput): MatchResult {
     false,
     null
   );
+  const firstInnings = firstRes.scorecard;
 
   // Deploy Official IPL Impact Players for 2nd innings!
   // Chasing side brings in Batting Impact Sub; Defending side brings in Bowling Impact Sub
@@ -942,7 +1012,7 @@ export function simulateT20Match(input: SimulateMatchInput): MatchResult {
   ];
 
   const target = firstInnings.totalRuns + 1;
-  const secondInnings = simulateInnings(
+  const secondRes = simulateInnings(
     batSecond,
     batFirst,
     chaseImpact.resolved,
@@ -951,6 +1021,8 @@ export function simulateT20Match(input: SimulateMatchInput): MatchResult {
     true,
     target
   );
+  const secondInnings = secondRes.scorecard;
+  const finalTwoOversCommentary = secondRes.finalTwoOvers;
 
   let winner: TeamId;
   let loser: TeamId;
@@ -1000,6 +1072,7 @@ export function simulateT20Match(input: SimulateMatchInput): MatchResult {
     tossDecision,
     tossImpactSummary,
     impactSubsUsed,
+    finalTwoOversCommentary,
     firstInnings,
     secondInnings,
     winner,

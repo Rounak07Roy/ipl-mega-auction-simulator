@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Coins,
   FastForward,
+  Flame,
   MapPin,
   Play,
   Sparkles,
@@ -282,6 +283,75 @@ export function MatchScorecardView({
           {match.firstInnings.overByOver?.length > 0 && (
             <MatchGraphs match={match} />
           )}
+
+          {/* Final 2 Overs Ball-by-Ball Thriller Commentary Feed */}
+          {match.finalTwoOversCommentary &&
+            match.finalTwoOversCommentary.length > 0 && (
+              <div className="glass-panel rounded-2xl p-5 border border-amber-400/25">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3 mb-3.5">
+                  <h4 className="text-sm font-extrabold uppercase tracking-wider text-amber-300 flex items-center gap-2">
+                    <Flame className="h-4 w-4 text-rose-400" /> Final 2 Overs — Ball-by-Ball Thriller
+                  </h4>
+                  <span className="rounded-full bg-rose-500/15 border border-rose-400/35 px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-rose-300">
+                    {match.secondInnings.battingTeam} Chase Climax
+                  </span>
+                </div>
+
+                <div className="space-y-2 max-h-[340px] overflow-y-auto pr-1">
+                  {match.finalTwoOversCommentary.map((ball, idx) => {
+                    const pillStyle =
+                      ball.outcome === "6"
+                        ? "bg-amber-400 text-slate-950 border-amber-300"
+                        : ball.outcome === "4"
+                          ? "bg-sky-500 text-slate-950 border-sky-300"
+                          : ball.outcome === "W"
+                            ? "bg-rose-600 text-white border-rose-400"
+                            : ball.outcome === "WD"
+                              ? "bg-violet-500/30 text-violet-200 border-violet-400/50"
+                              : "bg-slate-800 text-slate-200 border-white/15";
+
+                    return (
+                      <div
+                        key={`${ball.ballLabel}-${idx}`}
+                        className={`rounded-xl border px-3.5 py-2.5 flex items-start justify-between gap-3 ${
+                          ball.outcome === "6"
+                            ? "bg-amber-500/10 border-amber-400/35"
+                            : ball.outcome === "W"
+                              ? "bg-rose-500/10 border-rose-400/35"
+                              : ball.outcome === "4"
+                                ? "bg-sky-500/10 border-sky-400/30"
+                                : "bg-slate-950/65 border-white/8"
+                        }`}
+                      >
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <span className="font-mono text-xs font-extrabold text-slate-400 shrink-0 mt-0.5 w-9">
+                            {ball.ballLabel}
+                          </span>
+                          <span
+                            className={`inline-flex h-6 min-w-[26px] items-center justify-center rounded-md border px-1.5 font-mono text-xs font-extrabold shrink-0 ${pillStyle}`}
+                          >
+                            {ball.outcome}
+                          </span>
+                          <div className="min-w-0">
+                            <p className="text-xs text-slate-100 leading-snug">
+                              {ball.commentary}
+                            </p>
+                            {ball.equationText && (
+                              <p className="text-[11px] font-bold text-amber-300/95 mt-0.5">
+                                {ball.equationText}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                        <span className="font-mono text-xs font-bold text-slate-300 shrink-0 tabular-nums">
+                          {ball.scoreAfter}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
           {/* Full Detailed Scorecard */}
           <div className="glass-panel rounded-2xl p-5">

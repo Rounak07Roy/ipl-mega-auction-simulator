@@ -192,6 +192,8 @@ export interface RoomState {
   unsoldPlayers: Player[];
   lastGavel: GavelEvent | null;
   playingXIs: Partial<Record<TeamId, PlayingXIConfig>>;
+  /** Latest simulated 1v1 match synced across all humans in the room */
+  latestMatch?: MatchResult | null;
   canUnlockPostAuction: boolean;
   createdAt: number;
   updatedAt: number;
@@ -233,6 +235,16 @@ export interface OverSummary {
   wicketsInOver: number;
   cumulativeRuns: number;
   cumulativeWickets: number;
+}
+
+export interface BallCommentaryEntry {
+  ballLabel: string; // e.g. "18.4", "19.6"
+  outcome: "0" | "1" | "2" | "4" | "6" | "W" | "WD";
+  batter: string;
+  bowler: string;
+  scoreAfter: string; // e.g. "184/5"
+  equationText: string; // e.g. "4 needed off 2 balls"
+  commentary: string;
 }
 
 export interface CheckpointSnapshot {
@@ -298,6 +310,7 @@ export interface MatchResult {
   tossDecision: "bat" | "bowl";
   tossImpactSummary: string;
   impactSubsUsed: ImpactSubUsed[];
+  finalTwoOversCommentary?: BallCommentaryEntry[];
   firstInnings: InningsScorecard;
   secondInnings: InningsScorecard;
   winner: TeamId;

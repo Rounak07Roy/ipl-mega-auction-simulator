@@ -111,3 +111,23 @@ export function playGavelUnsold() {
   osc.start(now);
   osc.stop(now + 0.32);
 }
+
+/** Bright golden chime when a manager's wishlisted Target Player hits the block */
+export function playTargetAlert() {
+  const ctx = getCtx();
+  if (!ctx) return;
+  const now = ctx.currentTime;
+  [659.25, 880, 1174.66].forEach((freq, i) => {
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    const start = now + i * 0.08;
+    osc.frequency.setValueAtTime(freq, start);
+    gain.gain.setValueAtTime(0.14, start);
+    gain.gain.exponentialRampToValueAtTime(0.001, start + 0.32);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(start);
+    osc.stop(start + 0.34);
+  });
+}

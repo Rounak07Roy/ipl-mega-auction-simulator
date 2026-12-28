@@ -1,22 +1,26 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import confetti from "canvas-confetti";
 import {
   ArrowDown,
   ArrowUp,
   Award,
   Check,
+  ClipboardCheck,
   Copy,
   Crown,
   Download,
   Flame,
   Globe2,
   Play,
+  Radio,
   RefreshCw,
   Shield,
   Sparkles,
   Swords,
+  TrendingDown,
+  TrendingUp,
   Trophy,
   Users,
   X,
@@ -34,7 +38,8 @@ import { IPL_TEAMS, TEAM_IDS } from "@/lib/teams";
 import { selectOptimalPlayingXI } from "@/lib/ai-bidder";
 import { PITCH_CONDITIONS, simulateT20Match } from "@/lib/match-simulator";
 import { simulateFullTournament } from "@/lib/tournament-engine";
-import { getCountryFlag } from "@/lib/auction-utils";
+import { generateAuctionReportCard } from "@/lib/auction-grades";
+import { formatINR, getCountryFlag } from "@/lib/auction-utils";
 import {
   buildSquadShareText,
   buildTournamentShareText,
@@ -49,6 +54,7 @@ interface PostAuctionHubProps {
   mySocketId: string;
   myTeamId: TeamId | null;
   onSaveXI: (config: PlayingXIConfig) => void;
+  onSaveMatchResult: (match: MatchResult) => void;
 }
 
 export function PostAuctionHub({
@@ -56,9 +62,11 @@ export function PostAuctionHub({
   mySocketId,
   myTeamId,
   onSaveXI,
+  onSaveMatchResult,
 }: PostAuctionHubProps) {
   const isHost = room.hostSocketId === mySocketId;
-  const [activeTab, setActiveTab] = useState<"xi" | "1v1" | "tournament">("xi");
+  const [activeTab, setActiveTab] = useState<"xi" | "1v1" | "tournament" | "grades">("xi");
+  const reportCard = useMemo(() => generateAuctionReportCard(room), [room]);
 
   // --- Playing XI Editor State ---
   const [editingTeamId, setEditingTeamId] = useState<TeamId>(myTeamId || "CSK");
@@ -166,14 +174,40 @@ export function PostAuctionHub({
     setTimeout(() => setSavedNotice(false), 2400);
   };
 
-  // --- 1v1 Match Simulator State ---
+  // --- 1v1 Match Simulator State (Synced across all humans in the room!) ---
   const [matchTeamA, setMatchTeamA] = useState<TeamId>(myTeamId || "CSK");
   const [matchTeamB, setMatchTeamB] = useState<TeamId>(
     myTeamId === "MI" ? "CSK" : "MI"
   );
   const [pitchCondition, setPitchCondition] = useState<PitchCondition>("dew");
   const [suspenseMode, setSuspenseMode] = useState(true);
-  const [matchResult, setMatchResult] = useState<MatchResult | null>(null);
+  const [localMatchResult, setLocalMatchResult] = useState<MatchResult | null>(
+    room.latestMatch ?? null
+  );
+  const [hasUnseenSyncedMatch, setHasUnseenSyncedMatch] = useState(false);
+  const lastSeenMatchIdRef = useRef<string | null>(room.latestMatch?.id ?? null);
+
+  // Sync incoming 1v1 match simulated by any other human in the room!
+  useEffect(() => {
+    const synced = room.latestMatch;
+    if (!synced) return;
+    if (synced.id !== lastSeenMatchIdRef.current) {
+      lastSeenMatchIdRef.current = synced.id;
+      setLocalMatchResult(synced);
+      setMatchTeamA(synced.teamA);
+      setMatchTeamB(synced.teamB);
+      setPitchCondition(synced.condition);
+      // If this match involves my franchise, jump straight to 1v1 view so both humans watch together!
+      if (myTeamId && (synced.teamA === myTeamId || synced.teamB === myTeamId)) {
+        setActiveTab("1v1");
+        setHasUnseenSyncedMatch(false);
+      } else if (activeTab !== "1v1") {
+        setHasUnseenSyncedMatch(true);
+      }
+    }
+  }, [room.latestMatch, myTeamId, activeTab]);
+
+  const displayedMatch = localMatchResult ?? room.latestMatch ?? null;
 
   const handleRun1v1 = () => {
     if (matchTeamA === matchTeamB) return;
@@ -197,7 +231,9 @@ export function PostAuctionHub({
       label: "1v1 Exhibition Showdown",
       stage: "exhibition",
     });
-    setMatchResult(res);
+    lastSeenMatchIdRef.current = res.id;
+    setLocalMatchResult(res);
+    onSaveMatchResult(res);
   };
 
   // --- Full 10-Team IPL Tournament State ---
@@ -254,11 +290,11 @@ export function PostAuctionHub({
             </div>
           </div>
 
-          {/* 3 Main Navigation Tabs */}
-          <div className="flex rounded-xl bg-slate-900/90 border border-white/10 p-1 gap-1">
+          {/* 4 Main Navigation Tabs */}
+          <div className="flex flex-wrap rounded-xl bg-slate-900/90 border border-white/10 p-1 gap-1">
             <button
               onClick={() => setActiveTab("xi")}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-bold transition cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-bold transition cursor-pointer ${
                 activeTab === "xi"
                   ? "bg-blue-600 text-white shadow"
                   : "text-slate-400 hover:text-white"
@@ -267,24 +303,40 @@ export function PostAuctionHub({
               <Users className="h-3.5 w-3.5" /> 1. Playing XI
             </button>
             <button
-              onClick={() => setActiveTab("1v1")}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-bold transition cursor-pointer ${
+              onClick={() => {
+                setActiveTab("1v1");
+                setHasUnseenSyncedMatch(false);
+              }}
+              className={`relative inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-bold transition cursor-pointer ${
                 activeTab === "1v1"
                   ? "bg-emerald-600 text-white shadow"
                   : "text-slate-400 hover:text-white"
               }`}
             >
               <Swords className="h-3.5 w-3.5" /> 2. 1v1 Match
+              {hasUnseenSyncedMatch && (
+                <span className="ml-0.5 inline-flex h-2 w-2 rounded-full bg-amber-400 animate-ping" />
+              )}
             </button>
             <button
               onClick={() => setActiveTab("tournament")}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-bold transition cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-bold transition cursor-pointer ${
                 activeTab === "tournament"
                   ? "bg-amber-500 text-slate-950 shadow"
                   : "text-slate-400 hover:text-white"
               }`}
             >
               <Trophy className="h-3.5 w-3.5" /> 3. IPL Tournament
+            </button>
+            <button
+              onClick={() => setActiveTab("grades")}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-bold transition cursor-pointer ${
+                activeTab === "grades"
+                  ? "bg-violet-600 text-white shadow"
+                  : "text-slate-400 hover:text-white"
+              }`}
+            >
+              <ClipboardCheck className="h-3.5 w-3.5" /> 4. Report Card
             </button>
           </div>
         </div>
@@ -730,11 +782,19 @@ export function PostAuctionHub({
               )}
             </div>
 
-            {matchResult ? (
-              <MatchScorecardView
-                match={matchResult}
-                animateCheckpoints={suspenseMode}
-              />
+            {displayedMatch ? (
+              <div className="space-y-3">
+                {room.latestMatch && room.latestMatch.id === displayedMatch.id && (
+                  <div className="inline-flex items-center gap-2 rounded-full bg-emerald-500/15 border border-emerald-400/35 px-3.5 py-1 text-[11px] font-bold text-emerald-200">
+                    <Radio className="h-3.5 w-3.5 text-emerald-400 animate-pulse" />
+                    Synced Live Across Room — Both managers see this exact 1v1 match!
+                  </div>
+                )}
+                <MatchScorecardView
+                  match={displayedMatch}
+                  animateCheckpoints={suspenseMode}
+                />
+              </div>
             ) : (
               <div className="glass-panel rounded-2xl p-12 text-center">
                 <Swords className="h-12 w-12 text-emerald-400/70 mx-auto mb-3" />
@@ -1211,6 +1271,199 @@ export function PostAuctionHub({
                 </p>
               </div>
             )}
+          </div>
+        )}
+
+        {/* ================= TAB 4: POST-AUCTION REPORT CARD & FRANCHISE GRADES ================= */}
+        {activeTab === "grades" && (
+          <div className="space-y-6">
+            {/* League Highlights Banner */}
+            <div className="grid md:grid-cols-3 gap-4">
+              {reportCard.mostExpensiveOverall && (
+                <div className="glass-panel-gold rounded-2xl p-4">
+                  <div className="text-[10px] font-extrabold uppercase tracking-widest text-amber-300 flex items-center gap-1.5">
+                    <Crown className="h-3.5 w-3.5" /> Most Expensive Buy
+                  </div>
+                  <div className="mt-2 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-base font-extrabold text-white truncate">
+                        {reportCard.mostExpensiveOverall.name}
+                      </div>
+                      <div className="text-xs text-slate-400">
+                        {reportCard.mostExpensiveOverall.role} •{" "}
+                        {IPL_TEAMS[reportCard.mostExpensiveOverall.boughtBy].shortName}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <TeamBadge teamId={reportCard.mostExpensiveOverall.boughtBy} size={28} />
+                      <span className="font-mono text-base font-extrabold text-amber-300">
+                        {formatINR(reportCard.mostExpensiveOverall.soldPrice, true)}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {reportCard.biggestStealOverall && (
+                <div className="glass-panel rounded-2xl p-4 border border-emerald-400/30">
+                  <div className="text-[10px] font-extrabold uppercase tracking-widest text-emerald-300 flex items-center gap-1.5">
+                    <TrendingUp className="h-3.5 w-3.5" /> Biggest Steal of the Auction
+                  </div>
+                  <div className="mt-2 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-base font-extrabold text-white truncate">
+                        {reportCard.biggestStealOverall.player.name}
+                      </div>
+                      <div className="text-xs text-slate-400">
+                        Paid {formatINR(reportCard.biggestStealOverall.player.soldPrice, true)} vs
+                        Fair {formatINR(reportCard.biggestStealOverall.fairValueLakhs, true)}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <TeamBadge teamId={reportCard.biggestStealOverall.player.boughtBy} size={28} />
+                      <span className="font-mono text-sm font-extrabold text-emerald-400">
+                        +{formatINR(Math.max(0, reportCard.biggestStealOverall.surplusLakhs), true)}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {reportCard.biggestOverpayOverall && (
+                <div className="glass-panel rounded-2xl p-4 border border-rose-400/30">
+                  <div className="text-[10px] font-extrabold uppercase tracking-widest text-rose-300 flex items-center gap-1.5">
+                    <TrendingDown className="h-3.5 w-3.5" /> Biggest Bidding-War Overpay
+                  </div>
+                  <div className="mt-2 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-base font-extrabold text-white truncate">
+                        {reportCard.biggestOverpayOverall.player.name}
+                      </div>
+                      <div className="text-xs text-slate-400">
+                        Paid {formatINR(reportCard.biggestOverpayOverall.player.soldPrice, true)} vs
+                        Fair {formatINR(reportCard.biggestOverpayOverall.fairValueLakhs, true)}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <TeamBadge teamId={reportCard.biggestOverpayOverall.player.boughtBy} size={28} />
+                      <span className="font-mono text-sm font-extrabold text-rose-400">
+                        +{formatINR(Math.max(0, reportCard.biggestOverpayOverall.overpayLakhs), true)}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* All 10 Franchises Ranked Report Cards */}
+            <div className="grid md:grid-cols-2 gap-4">
+              {reportCard.franchises.map((rep, idx) => {
+                const team = room.teams[rep.teamId];
+                const isMine = myTeamId === rep.teamId;
+                const gradeBadgeColor =
+                  rep.grade.startsWith("A")
+                    ? "bg-emerald-500/20 border-emerald-400/60 text-emerald-300"
+                    : rep.grade.startsWith("B")
+                      ? "bg-sky-500/20 border-sky-400/60 text-sky-300"
+                      : "bg-amber-500/20 border-amber-400/60 text-amber-300";
+
+                return (
+                  <div
+                    key={rep.teamId}
+                    className={`rounded-2xl p-5 border ${
+                      isMine
+                        ? "glass-panel-gold border-amber-400/50"
+                        : "glass-panel border-white/10"
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-3 mb-4">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span className="font-mono text-xs font-extrabold text-slate-500">
+                          #{idx + 1}
+                        </span>
+                        <TeamBadge teamId={rep.teamId} size={42} />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <h3 className="text-base font-extrabold text-white truncate">
+                              {IPL_TEAMS[rep.teamId].name}
+                            </h3>
+                            {isMine && (
+                              <span className="rounded bg-amber-400 px-1.5 py-0.2 text-[9px] font-extrabold text-slate-950">
+                                YOU
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-xs text-slate-400">
+                            {team.managerName} • {team.squad.length} players • Purse left{" "}
+                            <span className="font-mono text-amber-300">
+                              {formatINR(team.purseRemaining, true)}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div
+                        className={`rounded-xl border px-3.5 py-1.5 text-center shrink-0 ${gradeBadgeColor}`}
+                      >
+                        <div className="text-2xl font-black leading-none">{rep.grade}</div>
+                        <div className="text-[10px] font-mono opacity-80 mt-0.5">
+                          {rep.overallScore}/100
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* 3 Sub-Score Bars */}
+                    <div className="grid grid-cols-3 gap-2.5 mb-3.5">
+                      {[
+                        { label: "Balance", val: rep.balanceScore, color: "from-emerald-500 to-teal-300" },
+                        { label: "Star Power", val: rep.starPowerScore, color: "from-amber-500 to-yellow-300" },
+                        { label: "Value", val: rep.valueScore, color: "from-blue-500 to-sky-300" },
+                      ].map((bar) => (
+                        <div
+                          key={bar.label}
+                          className="rounded-xl bg-slate-950/65 border border-white/8 p-2"
+                        >
+                          <div className="flex items-center justify-between text-[10px] mb-1">
+                            <span className="text-slate-400 uppercase font-bold">
+                              {bar.label}
+                            </span>
+                            <span className="font-mono font-bold text-white">{bar.val}</span>
+                          </div>
+                          <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                            <div
+                              className={`h-full rounded-full bg-gradient-to-r ${bar.color}`}
+                              style={{ width: `${bar.val}%` }}
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* Top Buy & Best Steal */}
+                    <div className="grid sm:grid-cols-2 gap-2 text-[11px] mb-3">
+                      <div className="rounded-lg bg-white/5 px-2.5 py-1.5 flex items-center justify-between gap-2">
+                        <span className="text-slate-400">Top Buy:</span>
+                        <span className="font-bold text-white truncate">
+                          {rep.mostExpensive
+                            ? `${rep.mostExpensive.name} (${formatINR(rep.mostExpensive.soldPrice, true)})`
+                            : "—"}
+                        </span>
+                      </div>
+                      <div className="rounded-lg bg-white/5 px-2.5 py-1.5 flex items-center justify-between gap-2">
+                        <span className="text-slate-400">Best Steal:</span>
+                        <span className="font-bold text-emerald-300 truncate">
+                          {rep.bestSteal
+                            ? `${rep.bestSteal.player.name} (${formatINR(rep.bestSteal.player.soldPrice, true)})`
+                            : "—"}
+                        </span>
+                      </div>
+                    </div>
+
+                    <p className="text-xs text-slate-300 italic">&ldquo;{rep.verdict}&rdquo;</p>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         )}
       </main>
